@@ -143,7 +143,7 @@ class AcpAdapter(core.Adapter):
             try:
                 res = rpc.request('initialize', {'protocolVersion': 1,
                                                  'clientCapabilities': {'fs': {'readTextFile': False, 'writeTextFile': False}, 'terminal': False},
-                                                 'clientInfo': {'name': 'claude-workbench', 'title': 'Claude 工作台', 'version': '1.0'}}, 40) or {}
+                                                 'clientInfo': {'name': 'claude-workbench', 'title': '风洞三叶', 'version': '1.0'}}, 40) or {}
             except Exception as e:
                 rpc.reaped = 'init-failed'
                 rpc.close(1)

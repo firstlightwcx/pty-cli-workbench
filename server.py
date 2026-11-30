@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Claude 工作台后端。
+"""风洞三叶后端。
 
 - 在伪终端里运行官方交互式 claude，请求头与在终端里手动运行完全一致：claude-cli/<版本> (external, cli)
 - 读取 ~/.claude/projects 下的会话记录，转成时间线条目推给界面
@@ -374,6 +374,15 @@ def safe_input(t):
 
 def paste_bytes(t):
     return b'\x1b[200~' + safe_input(t).encode('utf-8') + b'\x1b[201~'
+
+
+AT_TAIL_RE = re.compile(r'@(?:"[^"\n]*"?|\S*)$')
+
+
+def tail_mention_space(t):
+    """11-26：消息以 @路径 结尾时，粘贴后光标停在 @ 词上，CLI 弹出文件补全，紧跟的回车被拿去选补全项，
+    消息停在输入框里没提交（也不生成记录，左栏看不到这个对话）。末尾补一个空格，光标离开 @ 词就不弹补全。"""
+    return t + ' ' if AT_TAIL_RE.search(t) else t
 
 
 def clean_text(t):
@@ -980,8 +989,14 @@ INDEX = Index()
 def runner_flags(sid):
     r = RUNNERS.get(sid)
     if not r or not r.state['alive']:
-        return {'running': False, 'busy': False, 'attention': False}
-    return {'running': True, 'busy': r.state['busy'], 'attention': r.attention()}
+        return {'running': False, 'busy': False, 'attention': False, 'unsent': False}
+    return {'running': True, 'busy': r.state['busy'], 'attention': r.attention(), 'unsent': bool(r.state.get('draft'))}  # 11-26
+
+
+def draft_title(r):
+    """11-26：还没记录的对话，有没发出的消息就拿它当标题（左栏、顶栏），否则和空白新对话认不出来。"""
+    dt = re.sub(r'\s+', ' ', (r.state.get('draft') if r else '') or '').strip()
+    return dt[:40] + ('…' if len(dt) > 40 else '') if dt else ''
 
 
 def projects_payload():
@@ -1009,7 +1024,7 @@ def projects_payload():
             continue
         ss = groups.setdefault(real.get(os.path.realpath(r.cwd), r.cwd), [])
         if not any(x['sid'] == r.sid for x in ss):
-            ss.append({'sid': r.sid, 'cwd': r.cwd, 'title': r.title or '新对话', 'mtime': r.started})
+            ss.append({'sid': r.sid, 'cwd': r.cwd, 'title': r.title or draft_title(r) or '新对话', 'mtime': r.started})
     conf = load_conf()
     archived = set(conf.get('archived', []))
     pinned = conf.get('pinned', [])
@@ -1040,9 +1055,12 @@ RULE_RE = re.compile(r'^[─━]{8,}(?:\s[^─━]{1,40}\s[─━]+)?$')  # 第�
 BG_RE = re.compile(r'(?<!\w)(\d+)\s+(?:shells?|bash(?:es)?|background (?:tasks?|shells?|agents?)|local agents?)\b', re.I)
 MODE_RE = re.compile(r"(auto mode|manual mode|accept edits|plan mode|bypass permissions|default mode|"
                      r"normal mode|don't ask mode|dont ask mode)\s+on", re.I)
-SPIN_RE = re.compile(r'^\s*[✻✳✶✽✢·*✺✹✸✷]\s{1,2}(\S.*….*|(?:Waiting for API response|No response from the API|Retrying in|picking the thought back up|deep in thought|still thinking|thinking (?:some )?more)\b.*)$')
+SPIN_RE = re.compile(r'^\s*[✻✳✶✽✢·*✺✹✸✷]\s{1,2}(\S.*….*|(?:Waiting for API response|No response from the API|Retrying in|picking the thought back up|deep in thought|still thinking|thinking (?:some )?more)\b.*'
+                     r'|\S.*\s·\s(?:Retrying in|will retry in|next try in)\s.*)$')
 # 只认 CLI 转圈字符，正文里的“- 第二项……”不算。11-12：网关迟迟不回内容时 CLI 状态行变成“✻ Waiting for API response · will retry in …”，
 # 没有省略号，原来认不出，45 秒后误判空闲、界面显示“已完成”；这几句等待/重试提示也算在忙
+# 11-26：CLI 2.1.325 接口出错重试时是“✻ API error · Retrying in 5s · attempt 1/10”（第 3 次起换成具体错误），
+# 错误说明在前、没有省略号，原来认不出，重试的几分钟里界面什么都不显示；中间带“· Retrying in”等也算在忙
 EFFORT_RE = re.compile(r'\b(low|medium|high|xhigh|max)\s*·\s*/effort')
 SPIN_TAIL_RE = re.compile(r'^(.*?…\s*\([^()]*\))\s*\S.*$')
 
@@ -1058,6 +1076,7 @@ HINT_WORDS = ('Enter to confirm', 'Esc to cancel', 'to select', 'to navigate', '
 DIALOG_HOLD = 1.5
 # AskUserQuestion 正常走授权钩子（一张卡列出全部题目）；钩子慢了半拍时终端里先画出第一题，等它这么久再当弹窗报
 ASK_WAIT = 1.2
+UNSENT_GRACE = 3.0  # 11-26：回车后这么久消息还原样停在输入框里，才算没发出（正常提交一般 0.1 秒内输入框就清空）
 ASK_OPT_RE = re.compile(r'^\d+\.\s+Type something\.?$')
 
 
@@ -1621,6 +1640,7 @@ class Runner:
         self.turn, self.turn_at, self.last_spin, self.last_live = False, 0.0, '', ''
         self.stopping, self.qlock = False, threading.Lock()
         self.notice = None  # Notification 钩子：CLI 在等人处理、屏幕又没认出弹窗
+        self.unsent = None  # 11-26：刚打进输入框、还没等到 UserPromptSubmit 的消息 {'text', 't'}；过了 UNSENT_GRACE 还停在输入框里就报 draft
         self.since = 0.0  # 第十二轮 C：本轮开始时间（UserPromptSubmit 钩子），左栏显示已用时间
         # 第十三轮 E：ptyd 推来的输出放进收件箱，由本 Runner 的线程按顺序处理；seq＝已画到屏幕上的累计字节数
         self.inbox, self.seq, self.have_screen, self.pid = queue.Queue(), 0, False, 0
@@ -1683,6 +1703,7 @@ class Runner:
         self.turn, self.since, self.turn_t = bool(m.get('turn')), float(m.get('since') or 0), float(m.get('turn_t') or 0)
         self.stopping = bool(ent.get('closing'))
         self.last_spin = m.get('last_spin') or ''
+        self.unsent = m.get('unsent') or None  # 11-26
         self.dirs, self.base_mode = list(m.get('dirs') or []), m.get('base_mode')  # 第十五轮 A2
         hf = read_hook(self.gen)
         self.hook_sid = ''
@@ -1741,6 +1762,7 @@ class Runner:
                 'since': self.since, 'turn': self.turn, 'turn_t': self.turn_t, 'prewarm': self.prewarm, 'unattended': self.unattended,
                 'restart_when_idle': self.restart_when_idle, 'started': self.started, 'last_used': self.last_used,
                 'last_spin': self.last_spin,  # CLI 出正文时状态行藏起来，转圈文字沿用上一次看到的
+                'unsent': getattr(self, 'unsent', None),  # 11-26：没发出的消息，重启后接着报
                 'dirs': list(getattr(self, 'dirs', None) or []), 'base_mode': getattr(self, 'base_mode', None),  # 第十五轮 A2
                 'new_cwd': NEW_SESS.get(self.sid), 'fork_from': FORK_SRC.get(self.sid), 'wt': WT_SESS.get(self.sid)}
 
@@ -1968,8 +1990,15 @@ class Runner:
             self.last_live = live
             busy = bool(spinner) or in_turn
             self.ask_seen = None  # 11-25：输入框回来了，上一次提问结束
+            draft, us = '', self.unsent
+            if us:  # 11-26：工作台打进去的消息过了宽限还原样停在输入框里＝没提交（补全菜单吃掉回车等）。比对的是自己打的字，空输入框的灰色提示不会误判
+                if not self.box_has_unsent(lines, us):
+                    if self.unsent is us:  # 复核 5：中途 _flush 登记了新的就别清
+                        self.unsent = None  # 提交了、排进队列或被清掉
+                elif now - float(us.get('t') or 0) >= UNSENT_GRACE:
+                    draft = (us.get('text') or '')[:300]  # 复核 7：事件里只带开头，全文留在 unsent
             st.update(ready=True, dialog=None, spinner=spinner or (self.last_spin if busy else ''), busy=busy, bg=bg,
-                      mode=mode or 'default', status=status or st['status'], effort=eff or st['effort'], live=live)
+                      mode=mode or 'default', status=status or st['status'], effort=eff or st['effort'], live=live, draft=draft)
         else:
             pending_perm = any(e['req']['sid'] == self.sid for e in list(PERMS.values()))
             # 第十五轮 A2：代按键操作期间（旁问、后台任务、添加文件夹的面板）不把面板当弹窗报给界面
@@ -1977,7 +2006,7 @@ class Runner:
             held = bool(dl) and self.hold_dialog(dl)
             if held:
                 dl = None
-            st.update(ready=False, dialog=dl, spinner='', busy=False, live='')
+            st.update(ready=False, dialog=dl, spinner='', busy=False, live='', draft=st.get('draft') if self.unsent else '')  # 复核 4
         self.dialog_held = held
         track_mode(self, st)  # 第十五轮 A2
         if self.notice and (st['dialog'] or (st['ready'] and time.time() - self.notice['t'] > 2)):
@@ -2018,8 +2047,30 @@ class Runner:
         self.queue.append((text, list(images or []), now))
         self.analyze(force=True)
 
+    def box_has_unsent(self, lines=None, us=None):
+        """11-26：输入框里还是工作台打进去、没等到提交的那条消息（前 30 字；很长的粘贴 CLI 折叠成 [Pasted text #1 +N lines]）。"""
+        us = us or self.unsent
+        if not us:
+            return False
+        cur = squash(input_box_text(self.screen_lines() if lines is None else lines))
+        return bool(cur) and (squash(us.get('text'))[:30] in cur or '[Pastedtext#' in cur)
+
     def _flush(self):
         self.sending = True
+        us = self.unsent
+        if us and self.box_has_unsent(us=us):
+            # 11-26 复核 1：上一条还原样停在输入框里，这时粘贴新消息会拼在它后面一起提交。
+            # 先给旧的补回车（回车后过 1 秒还在才补，最多补 2 次），新消息留在队列里，等输入框清空后按顺序再发
+            t = time.time()
+            if t - float(us.get('t') or 0) >= 1.0 and int(us.get('kicks') or 0) < 2:
+                us['kicks'] = int(us.get('kicks') or 0) + 1
+                log('上一条消息还停在输入框里，先补回车发出', self.sid[:8], us['kicks'])
+                threading.Thread(target=self.write, args=(b'\r',), daemon=True).start()
+                self.recheck(1.1)
+            elif int(us.get('kicks') or 0) < 2:
+                self.recheck(1.1)
+            self.sending = False
+            return
         text, images, now = self.queue.pop(0)
         now = now and self.state.get('busy')
 
@@ -2029,10 +2080,13 @@ class Runner:
                 for p in images:
                     self.write(paste_bytes(p))
                     time.sleep(0.6)
-                data = safe_input(text)
+                data = tail_mention_space(safe_input(text))
                 if data:
                     self.write(paste_bytes(data))
                     time.sleep(0.3 + min(len(data), 40000) / 40000)
+                if text.strip():  # 11-26：回车前登记，UserPromptSubmit 钩子到了就清掉；宽限后还停在输入框里，界面提示“未发出”
+                    self.unsent = {'text': text, 't': time.time()}
+                    self.recheck(UNSENT_GRACE)
                 self.write(b'\r')
                 time.sleep(0.4)
                 if now:  # 回复进行中要求立即发送：CLI 自带的 ctrl+x ctrl+s，不等下一步
@@ -2426,10 +2480,11 @@ def handle_hook(ev, sid, body, gen=''):
             r.turn_t = time.time()  # 第十三轮 E：回合状态的时间，接管时和钩子事件文件比新旧
             if ev == 'busy':
                 r.last_spin = ''
+                r.unsent = None  # 11-26：CLI 已收下这条消息
             r.analyze(force=True)
             r.sync_meta()
             if ev == 'idle' and r.unattended:
-                BUS.emit({'type': 'notify', 'sid': sid, 'title': 'Claude 工作台', 'text': '定时任务已完成'})
+                BUS.emit({'type': 'notify', 'sid': sid, 'title': '风洞三叶', 'text': '定时任务已完成'})
         if ev == 'idle' and r:
             r.stops, r.stop_at = getattr(r, 'stops', 0) + 1, time.time()  # 第十五轮 A2：旁问按 Stop 的先后区分输入建议
         if ev == 'idle':
@@ -2649,9 +2704,11 @@ def panel_begin(r, name):
         raise ValueError('这个对话没有在运行')
     if perm_pending(r.sid) or r.state.get('dialog'):
         raise ValueError('对话里有待确认的弹窗，先处理它')
-    wait_until_true(lambda: not r.queue and not r.sending, 5, 0.1)  # 刚发的消息还在往终端里打字：等它打完
+    wait_until_true(lambda: not r.queue and not r.sending and not r.unsent, 5, 0.1)  # 刚发的消息还在往终端里打字、还没提交：等它
     if not r.state.get('ready'):
         raise ValueError('对话暂时不能操作，稍后再试')
+    if r.unsent or r.state.get('draft'):  # 11-26 复核 2：打命令前对不上会清输入框，会把没发出的消息一起清掉
+        raise ValueError('输入框里还有一条没发出的消息，先在提示条上点“发送”')
     with PANEL_LOCK, r.qlock:
         if getattr(r, 'panel_op', None):
             raise ValueError('正在处理上一个操作，稍后再试')
@@ -3505,7 +3562,7 @@ def api_open(b):
             recent = time.time() - mt < 30 and OWN.get(sid, 0) < mt - 1  # 是工作台自己的 CLI 刚写的（比如服务刚重启）不算
         except OSError:
             pass
-    title = load_conf().get('names', {}).get(sid) or (info or {}).get('title') or (r.title if r else '') or '新对话'
+    title = load_conf().get('names', {}).get(sid) or (info or {}).get('title') or (r.title if r else '') or draft_title(r) or '新对话'
     return {'sid': sid, 'cwd': (info or {}).get('cwd') or r.cwd, 'title': title,
             'items': items[hid:], 'hidden': hid, 'toc': toc, 'chg': chg,
             'runner': r.public_state() if r else None, 'model': t.conv.model, 'recent': recent,
@@ -3620,6 +3677,30 @@ def api_send_now(b):
         raise ValueError('这个对话没有在运行')
     r.key('send-now')
     return {}
+
+
+def api_send_draft(b):
+    """11-26：消息停在 CLI 输入框里没发出（界面“未发出”提示条上的“发送”）：补一个回车。
+    重新计时，提交了由 UserPromptSubmit 钩子清掉；还停着（比如又被补全菜单吃掉）宽限后再提示。"""
+    r = RUNNERS.get(live_sid(b.get('sid') or ''))
+    if not r or not r.state.get('alive'):
+        raise ValueError('这个对话没有在运行')
+    if r.state.get('dialog') or perm_pending(r.sid):
+        raise ValueError('CLI 正在等你处理别的提示，处理完再发送')
+    if r.sending or getattr(r, 'panel_op', None):  # 复核 3：正在往终端打字或代按键面板开着，回车会落错地方
+        raise ValueError('正在处理别的操作，稍后再试')
+    if not r.state.get('draft') or not r.unsent:
+        return {'ok': False}
+    if not r.box_has_unsent():  # 复核 3：现读屏幕，输入框里已经不是这条就不按
+        r.unsent = None
+        r.analyze(force=True)
+        return {'ok': False}
+    r.unsent = dict(r.unsent, t=time.time(), kicks=0)
+    r.write(b'\r')
+    r.recheck(UNSENT_GRACE)
+    r.analyze(force=True)
+    r.sync_meta()
+    return {'ok': True}
 
 
 def input_box_text(lines):
@@ -5263,7 +5344,7 @@ def start_scheduled(t, kind='auto', slot=None, rid=None):
             raise ValueError('项目文件夹不在了')
         if not is_trusted(cwd):
             ent['result'], ent['note'] = 'untrusted', '项目还没信任'
-            BUS.emit({'type': 'notify', 'title': 'Claude 工作台', 'text': '项目还没信任，定时任务未执行'})
+            BUS.emit({'type': 'notify', 'title': '风洞三叶', 'text': '项目还没信任，定时任务未执行'})
             return
         sid = str(uuid.uuid4())
         ent['sid'] = sid
@@ -5554,7 +5635,7 @@ def api_extensions(b):
 
 def api_notify(b):
     # 系统通知由界面窗口自己发（浏览器通知），点击会回到工作台；不用 osascript，否则通知归到"脚本编辑器"，点开会打开它
-    BUS.emit({'type': 'notify', 'sid': b.get('sid') or '', 'title': str(b.get('title') or 'Claude 工作台')[:60], 'text': str(b.get('text') or '')[:120]})
+    BUS.emit({'type': 'notify', 'sid': b.get('sid') or '', 'title': str(b.get('title') or '风洞三叶')[:60], 'text': str(b.get('text') or '')[:120]})
     return {}
 
 
@@ -5582,7 +5663,7 @@ def api_usage_summary(b):
     return USAGE.summary(scope=claude_scope(b))
 
 
-APP_VERSION = '1.0'
+APP_VERSION = '1.15'  # 11-30：原来显示“1.0 · 第 15 轮”，改成一个版本号
 UA_RE = re.compile(r'^claude-cli/\S+ \(external, cli\)$')
 UA_PATH = os.path.join(RUN_DIR, 'ua-check.json')
 UA_DIR = '/tmp/cwb-uacheck'
@@ -5638,7 +5719,7 @@ def api_about(b):
         except OSError:
             pass
     backups.sort(key=lambda x: -x['mtime'])
-    return {'app': {'version': APP_VERSION, 'round': 15}, 'cli': {'version': cli_version(), 'path': CLAUDE},
+    return {'app': {'version': APP_VERSION}, 'cli': {'version': cli_version(), 'path': CLAUDE},
             'gateway': gateway_info(), 'port': PORT,
             'logs': {'server': os.path.join(RUN_DIR, 'server.log'), 'ptyd': PT.paths(RUN_DIR, PORT)['log'],
                      'restart': os.path.join(RUN_DIR, 'restart_when_idle.log')},
@@ -6017,6 +6098,7 @@ def api_restart_service(b):
 
 
 API = {'projects': api_projects, 'open': api_open, 'new': api_new, 'send': api_send, 'interrupt': api_interrupt, 'send-now': api_send_now, 'watch': api_watch, 'unqueue': api_unqueue,
+       'send-draft': api_send_draft,  # 11-26
        'control': api_control, 'apply-opts': api_apply_opts, 'dialog': api_dialog, 'perm': api_perm, 'reveal': api_reveal,
        'open-url': api_open_url, 'add-folder': api_add_folder, 'pick-files': api_pick_files, 'stop': api_stop,
        'screen': api_screen, 'open-file': api_open_file, 'upload': api_upload, 'locate': api_locate,
@@ -6052,6 +6134,7 @@ import providers as PV; PV.setup(globals())  # 第十六轮 P：Codex、Antigrav
 import quota_hub as QH; QH.setup(globals())  # 第十七轮 U：三家额度快照（quota_hub.py）、定时读取、预警，扩展 quota 接口
 import usage_p as UP; UP.setup(globals())  # 第十七轮 U：用量含终端和其他客户端（usage_p.py 管 Codex、Antigravity，Claude 仍是 usage.py），扩展 usage 接口
 import collab as CB; CB.setup(globals())  # 第十七轮 M：多智能体协作（委派子任务，移植自 T3 Code），见 collab.py
+import updater as UPD; UPD.register(globals())  # 11-30：设置“关于”的检查更新 / 更新（从 GitHub 拉最新版和本机改动合并），见 updater.py
 
 CTYPES = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
           '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon'}

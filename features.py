@@ -1444,7 +1444,7 @@ def api_ui_shot(b):
     out = shot_out(b.get('out'))
     bus = NS['BUS']
     if not bus.clients:
-        raise ValueError('工作台窗口没有打开：截图需要打开 Claude 工作台 App')
+        raise ValueError('工作台窗口没有打开：截图需要打开风洞三叶 App')
     sh_id = secrets.token_hex(8)
     rec = {'ack': threading.Event(), 'done': threading.Event(), 'acked': False, 'png': '', 'err': ''}
     with UI_LOCK:
@@ -1453,7 +1453,7 @@ def api_ui_shot(b):
     try:
         bus.emit({'type': 'ui-shot', 'id': sh_id, 'sid': sid, 'url': url, 'w': w, 'h': h})
         if not rec['ack'].wait(SHOT_ACK):
-            raise ValueError('截图需要 Claude 工作台 App：现在只在浏览器里打开了界面，或者 App 版本太旧，需要重新编译')
+            raise ValueError('截图需要风洞三叶 App：现在只在浏览器里打开了界面，或者 App 版本太旧，需要重新编译')
         if not rec['done'].wait(max(1.0, SHOT_TIMEOUT - (time.time() - t0))):
             raise ValueError('截图超时（%d 秒）' % SHOT_TIMEOUT)
         if rec['err']:

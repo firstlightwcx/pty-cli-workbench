@@ -285,6 +285,7 @@ mark{background:rgba(217,130,43,.35);color:inherit;border-radius:2px}
 .hljs{background:transparent!important;padding:0!important}
 #top .btn.small.hot{border-color:var(--accent);color:var(--accent)}
 .wtag{display:inline-block;font-size:10.5px;color:var(--muted);border:1px solid var(--line2);border-radius:4px;padding:0 5px;margin-left:6px;font-weight:400;vertical-align:1px}
+.wtag.unsent{flex:none;margin-left:0;color:var(--amber);border-color:color-mix(in srgb,var(--amber) 45%,var(--line2))}  /* 11-26：消息停在输入框里没发出 */
 .chip-btn{background:none;border:1px solid var(--line2);color:var(--muted);border-radius:12px;font-size:11.5px;padding:1px 9px}
 .chip-btn:hover{color:var(--strong)}.chip-btn.warn{color:var(--amber);border-color:rgba(217,130,43,.6)}
 #rpane{width:520px;flex:none;border-left:1px solid var(--line);background:var(--side);display:flex;flex-direction:column;position:relative;min-width:0}

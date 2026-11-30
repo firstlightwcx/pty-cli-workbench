@@ -1,4 +1,4 @@
-// Claude 工作台：原生 macOS 窗口（WKWebView），显示本机工作台服务的界面。
+// 风洞三叶：原生 macOS 窗口（WKWebView），显示本机工作台服务的界面。
 // 只负责窗口、菜单、通知、下载和看护后台服务；CLI 仍由 server.py 在伪终端里以交互方式运行，请求头不变。
 import Cocoa
 import WebKit
@@ -43,7 +43,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         if #available(macOS 13.3, *) { web.isInspectable = true }
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1440, height: 920),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
-        window.title = "Claude 工作台"
+        window.title = "风洞三叶"
         // 第十四轮 J：隐藏标题栏，内容铺到顶；红绿灯嵌在页面左上角（layoutTrafficLights），拖动和双击由页面的 [data-drag] 区域发消息
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
@@ -111,21 +111,29 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         font:14px/1.5 -apple-system,"SF Pro Text","PingFang SC",sans-serif;color:#9c9890;background:#1a1a19;-webkit-font-smoothing:antialiased}
         .mark{width:54px;height:54px;border-radius:14px;display:grid;place-items:center;
         background:linear-gradient(180deg,#272522,#141311);box-shadow:0 8px 24px rgba(0,0,0,.38),inset 0 0 0 1px rgba(255,255,255,.09);
-        animation:pulse 1.8s ease-in-out infinite}
-        .mark svg{width:34px;height:34px;display:block}
-        @keyframes pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.78;transform:scale(.97)}}
+        overflow:hidden}
+        .mark svg{width:54px;height:54px;display:block}
+        .rotor{transform-origin:32px 28px;animation:spin 2.6s linear infinite}
+        @keyframes spin{to{transform:rotate(360deg)}}
         @media (prefers-color-scheme: light){
           body{background:#ffffff;color:#75726b}
           .mark{box-shadow:0 8px 24px rgba(28,26,22,.14),inset 0 0 0 1px rgba(255,255,255,.14)}
         }
-        @media (prefers-reduced-motion: reduce){.mark{animation:none}}
+        @media (prefers-reduced-motion: reduce){.rotor{animation:none}}
         </style></head><body>
         <div class="mark"><svg viewBox="0 0 64 64" aria-hidden="true">
-          <path d="M16 17l15 15-15 15" fill="none" stroke="#f2efe9" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
-          <g transform="translate(44 43)" stroke="#e2835c" stroke-width="3.4" stroke-linecap="round">
-            <line x1="0" y1="-10" x2="0" y2="10"/><line x1="-10" y1="0" x2="10" y2="0"/>
-            <line x1="-7.1" y1="-7.1" x2="7.1" y2="7.1"/><line x1="7.1" y1="-7.1" x2="-7.1" y2="7.1"/>
-          </g>
+          <defs>
+            <linearGradient id="m1" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#c95f3b"/><stop offset="1" stop-color="#f4a483"/></linearGradient>
+            <linearGradient id="m2" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#5a5ee8"/><stop offset="1" stop-color="#6fb0ff"/></linearGradient>
+            <linearGradient id="m3" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#cfcbc3"/><stop offset="1" stop-color="#ffffff"/></linearGradient>
+          </defs>
+          <path d="M30.6 30L33.4 30L35 64L29 64Z" fill="#e9e5de" fill-opacity=".42"/>
+          <g class="rotor"><g transform="translate(32 28) scale(.05)">
+            <path d="M -22 -58 C -32 -92 -40 -120 -40 -150 C -38 -250 -24 -340 -14 -396 Q 0 -424 14 -396 C 32 -330 66 -236 72 -150 C 74 -104 50 -76 22 -58 Z" fill="url(#m1)"/>
+            <path d="M -22 -58 C -32 -92 -40 -120 -40 -150 C -38 -250 -24 -340 -14 -396 Q 0 -424 14 -396 C 32 -330 66 -236 72 -150 C 74 -104 50 -76 22 -58 Z" fill="url(#m2)" transform="rotate(120)"/>
+            <path d="M -22 -58 C -32 -92 -40 -120 -40 -150 C -38 -250 -24 -340 -14 -396 Q 0 -424 14 -396 C 32 -330 66 -236 72 -150 C 74 -104 50 -76 22 -58 Z" fill="url(#m3)" transform="rotate(240)"/>
+            <circle r="60" fill="#f2efe9"/><circle r="22" fill="#2a2825"/>
+          </g></g>
         </svg></div>
         <div>\(msg)</div></body></html>
         """
@@ -258,7 +266,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         if t == "notify" {
             if notifyMode == "off" { return }  // 第十四轮 J：设置里关掉了系统通知
             let n = UNMutableNotificationContent()
-            n.title = (d["title"] as? String) ?? "Claude 工作台"
+            n.title = (d["title"] as? String) ?? "风洞三叶"
             n.body = (d["text"] as? String) ?? ""
             n.userInfo = ["sid": (d["sid"] as? String) ?? ""]
             n.sound = .default
@@ -322,16 +330,16 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
     func buildMenu() {
         let main = NSMenu()
         func sub(_ title: String) -> NSMenu { let i = NSMenuItem(); let m = NSMenu(title: title); i.submenu = m; main.addItem(i); return m }
-        let a = sub("Claude 工作台")
-        a.addItem(withTitle: "关于 Claude 工作台", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        let a = sub("风洞三叶")
+        a.addItem(withTitle: "关于风洞三叶", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         a.addItem(.separator())
         a.addItem(withTitle: "设置…", action: #selector(openSettings), keyEquivalent: ",").target = self
         a.addItem(.separator())
-        a.addItem(withTitle: "隐藏 Claude 工作台", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        a.addItem(withTitle: "隐藏风洞三叶", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         a.addItem(withTitle: "隐藏其他", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h").keyEquivalentModifierMask = [.command, .option]
         a.addItem(withTitle: "全部显示", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
         a.addItem(.separator())
-        a.addItem(withTitle: "退出 Claude 工作台", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        a.addItem(withTitle: "退出风洞三叶", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let e = sub("编辑")
         e.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
         e.addItem(withTitle: "重做", action: Selector(("redo:")), keyEquivalent: "z").keyEquivalentModifierMask = [.command, .shift]

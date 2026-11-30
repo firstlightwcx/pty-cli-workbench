@@ -77,7 +77,7 @@ def prompt_text(p=None):
         lines.append('- 补充说明：' + p['extra'])
     if not lines:
         return ''
-    return '# 用户设置的回答风格\n以下是用户在 Claude 工作台里设置的回答风格偏好，与其他指令冲突时以用户当次的明确要求为准：\n' + '\n'.join(lines)
+    return '# 用户设置的回答风格\n以下是用户在风洞三叶里设置的回答风格偏好，与其他指令冲突时以用户当次的明确要求为准：\n' + '\n'.join(lines)
 
 
 def launch_args():

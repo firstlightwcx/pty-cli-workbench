@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Claude 工作台</title>
+<title>风洞三叶</title>
 <link rel="stylesheet" href="/static/app.css">
 <link rel="stylesheet" href="/static/theme.css">
 <link rel="stylesheet" href="/static/feat.css"><!-- 第十一轮 B -->
@@ -14,6 +14,7 @@
 <link rel="stylesheet" href="/static/ux-g.css"><!-- 第十三轮 G：Claude 操作工作台 -->
 <link rel="stylesheet" href="/static/ux-h.css"><!-- 第十四轮 H：新对话首页、输入栏浮层、顶栏侧栏 -->
 <link rel="stylesheet" href="/static/ux-j.css"><!-- 第十四轮 J：设置面板、用量、偏好、原生标题栏 -->
+<link rel="stylesheet" href="/static/ux-up.css"><!-- 11-30：关于页检查更新 / 更新 -->
 <link rel="stylesheet" href="/static/ux-k.css"><!-- 第十五轮 F1：时间线与输入框 -->
 <link rel="stylesheet" href="/static/ux-l.css"><!-- 第十五轮 F2：审阅范围、任务停止、旁问、记忆与指令、左栏筛选、用…打开 -->
 <link rel="stylesheet" href="/static/ux-m.css"><!-- 第十五轮 G：网页预览点选元素 -->
@@ -57,7 +58,7 @@
     <div id="todoBar" hidden></div>
     <div id="scroll"><div id="feed"></div></div>
     <button id="jump" hidden title="回到底部">↓</button>
-    <div id="empty"><div class="empty-in"><i class="empty-ic"></i><b>Claude 工作台</b><span>选择一个对话继续，或新建对话开始</span></div></div>
+    <div id="empty"><div class="empty-in"><i class="empty-ic"></i><b>风洞三叶</b><span>选择一个对话继续，或新建对话开始</span></div></div>
     <div id="dock">
       <div id="pop" hidden></div>
       <div id="spinner" hidden><span id="glyph">✳</span><span id="spinText"></span></div>
@@ -114,6 +115,7 @@
 <script src="/static/ux-g.js"></script><!-- 第十三轮 G：Claude 操作工作台（cwb.py 打开文件、网页、截图） -->
 <script src="/static/ux-h.js"></script><!-- 第十四轮 H：新对话首页、模型与权限浮层、“+”菜单、发送键与启动偏好、顶栏图标、侧栏账号行、骨架、⌘N -->
 <script src="/static/ux-j.js"></script><!-- 第十四轮 J：设置面板（⌘,）、用量统计、外观字号通知等偏好生效、原生标题栏拖动 -->
+<script src="/static/ux-up.js"></script><!-- 11-30：关于页“工作台版本”的检查更新 / 更新（updater.py），要在 ux-j.js 之后 -->
 <script src="/static/ux-k.js"></script><!-- 第十五轮 F1：改动胶囊与分叉、回退代码、计划卡、拒绝并说明、上下文环、拦截与出错横幅、添加文件夹、简洁档、压缩 -->
 <script src="/static/ux-l.js"></script><!-- 第十五轮 F2：审阅范围、任务停止、旁问（⌘;）、记忆与指令、预览编辑、左栏筛选、用…打开 -->
 <script src="/static/ux-m.js"></script><!-- 第十五轮 G：网页预览点选元素 -->

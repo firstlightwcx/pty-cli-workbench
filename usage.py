@@ -1,6 +1,6 @@
 """第十四轮（开发线 I）：用量统计 + 请求头自检用的本机抓包网关。
 
-用量只统计在 Claude 工作台里运行的对话，数据只读：
+用量只统计在风洞三叶里运行的对话，数据只读：
 - 主记录 <根>/<项目>/<sid>.jsonl，子代理记录 <根>/<项目>/<sid>/subagents/**/*.jsonl（含 workflows/<wf>/ 下的）。
 - 每条回复取 assistant 行的 message.usage（input/output/cache_read/cache_creation）、message.model、message.id、requestId、timestamp。
   流式写入时同一条消息会写多行（有的版本前几行的 output_tokens 只是中间值）：按 message.id+requestId 去重，输出取最大、其余取最后一行。

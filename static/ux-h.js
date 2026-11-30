@@ -854,9 +854,17 @@ function renderMe() {}  // 11-18：头像换成小机器人，不再显示用户
 const MOODS = [[10, '轻松的工作'], [50, '渐入佳境'], [100, '有点累了'], [200, '忙得团团转'], [300, '快要冒烟了'], [500, '累瘫了，求放过'], [Infinity, '电量耗尽…']];
 const moodIdxOf = c => MOODS.findIndex(([lim]) => c < lim);
 let lastMoodIdx = 0;
+/* 11-30：次数和花费是三家合计（Claude 只算工作台；Codex、Antigravity 含终端，按官方 API 价估算），悬停看分家明细 */
+function useTitle(d) {
+  const ps = (d && d.providers) || [];
+  if (!ps.length) return '查看用量';
+  const line = p => `${p.label} ${Number(p.requests) || 0} 次` + (p.cost != null ? ` · $${(Number(p.cost) || 0).toFixed(2)}` : '') +
+    (p.unpriced ? `（${p.unpriced} 次未定价）` : '') + (p.scanning ? '（统计中）' : '');
+  return ['今天', ...ps.map(line), '费用按各家官方 API 价估算 · 点击查看用量'].join('\n');
+}
 async function loadUsage() {
   if (document.hidden) return;
-  let t = '', mood = null, mi = -1;
+  let t = '', mood = null, mi = -1, tt = '查看用量';
   try {
     let cs = 'all';
     try { cs = JSON.parse(localStorage.getItem('cwb.uu.cscope')) === 'wb' ? 'wb' : 'all'; } catch {}  // 11-26：和用量页同一个 Claude 统计范围
@@ -866,10 +874,12 @@ async function loadUsage() {
       t = `今天 ${Number(x.requests) || 0} 次请求 · $${c.toFixed(2)}`;
       mi = moodIdxOf(c);
       mood = MOODS[mi][1];
+      tt = useTitle(d);
     }
   } catch {}
   const el = $('#hUse');
   if (el.textContent !== t) el.textContent = t;
+  if (me.title !== tt) me.title = tt;
   const m = $('#hMood');
   if (mood && m.textContent !== mood) m.textContent = mood;
   if (mi >= 0 && mi !== lastMoodIdx) {

@@ -58,12 +58,13 @@ BLOCK = {
     'open-with': '远程页面不能在电脑上打开应用', 'open-url': '远程页面不能在电脑上打开网页', 'pick-files': '远程页面不能弹出电脑上的选择框',
     'add-folder': '远程页面不能弹出电脑上的选择框', 'skill-pick': '远程页面不能弹出电脑上的选择框', 'notify': '远程页面不能发电脑上的通知',
     'restart-service': '远程页面不能重启后台服务（电脑上没开 App 时，重启后没人把它拉起来）',
+    'update-apply': '远程页面不能更新工作台（要重启后台服务），请在电脑上操作', 'update-app': '远程页面不能重新编译 App，请在电脑上操作',
     'ui-open': '只给本机用', 'ui-web': '只给本机用', 'ui-shot': '只给本机用', 'ui-shot-ack': '只给本机用', 'ui-shot-done': '只给本机用',
 }
 REMOTE_OK = {'remote-me', 'remote-add-folder'}  # remote-* 里远程页面能用的（remote-forget 在 gate 里直接处理）
 PUBLIC = {'/manifest.webmanifest', '/static/icon.svg', '/static/icon-192.png', '/static/icon-512.png', '/static/apple-touch-icon.png'}
 MANIFEST = {
-    'name': 'Claude 工作台', 'short_name': '工作台', 'lang': 'zh-CN', 'start_url': '/', 'scope': '/', 'display': 'standalone',
+    'name': '风洞三叶', 'short_name': '风洞三叶', 'lang': 'zh-CN', 'start_url': '/', 'scope': '/', 'display': 'standalone',
     'background_color': '#1a1a19', 'theme_color': '#1a1a19',
     'icons': [{'src': '/static/icon-192.png', 'sizes': '192x192', 'type': 'image/png'},
               {'src': '/static/icon-512.png', 'sizes': '512x512', 'type': 'image/png'},
@@ -530,7 +531,7 @@ def unpaired(h, method, path):
                  'const v=e.target.elements.c.value.trim(),m=/[?&]c=([^&#\\s]+)/.exec(v),c=m?m[1]:v;'
                  'if(c)location.href="/pair?c="+encodeURIComponent(decodeURIComponent(c));});</script>')
         body = page('这台设备还没有配对',
-                    '<p>要用这台设备控制电脑上的 Claude 工作台，先配对一次：</p><ol><li>在电脑上打开 Claude 工作台，进入“设置 → 远程访问”。</li>'
+                    '<p>要用这台设备控制电脑上的风洞三叶，先配对一次：</p><ol><li>在电脑上打开风洞三叶，进入“设置 → 远程访问”。</li>'
                     '<li>点“配对新设备”，用这台设备扫二维码，或者打开配对链接。</li></ol>'
                     '<form id="pc"><label>已经有配对链接？粘贴到这里<input name="c" autocomplete="off" spellcheck="false" placeholder="https://…/pair?c=…"></label>'
                     '<button type="submit">打开配对</button></form><p class="dim">如果刚被撤销了授权，也需要重新配对。</p>',
@@ -578,7 +579,7 @@ def pair_http(h, method, u, login, ip):
             err = pair_check(code)
         if err:
             return send(h, 410, page('配对链接不能用', '<p>%s</p>' % html.escape(err)), 'text/html; charset=utf-8')
-        body = page('把这台设备连到 Claude 工作台',
+        body = page('把这台设备连到风洞三叶',
                     '<p>配对后，这台设备可以查看和操作电脑上的所有对话。只在你自己的设备上确认。</p>'
                     '<form method="post" action="/pair"><input type="hidden" name="c" value="%s">'
                     '<label>设备名称<input name="name" maxlength="40" value="%s" autocomplete="off"></label>'
@@ -692,7 +693,7 @@ PAGE_CSS = (':root{color-scheme:light dark;--bg:#fff;--fg:#1f1f1e;--dim:#77756f;
 def page(title, inner, script='', hide=False):
     return ('<!doctype html><html lang="zh-CN"%s><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">'
-            '<title>%s · Claude 工作台</title><style>%s</style>%s</head><body><main><h1>%s</h1>%s</main></body></html>'
+            '<title>%s · 风洞三叶</title><style>%s</style>%s</head><body><main><h1>%s</h1>%s</main></body></html>'
             % (' class="hide"' if hide else '', html.escape(title), PAGE_CSS, script, html.escape(title), inner))
 
 

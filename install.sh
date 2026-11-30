@@ -2,7 +2,7 @@
 # 一键安装并启动：创建 Python 虚拟环境、安装唯一依赖 pyte、编译 macOS 原生 App（可选）
 set -e
 DIR="$(cd "$(dirname "$0")" && pwd)"
-APP="$HOME/Applications/Claude 工作台.app"
+APP="$HOME/Applications/风洞三叶.app"
 
 echo "== PTY CLI Workbench 安装 =="
 

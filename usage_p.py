@@ -7,9 +7,11 @@
 - Codex：读 <CODEX_HOME 或 ~/.codex>/sessions 下的 rollout（.jsonl 和 .jsonl.zst），照 T3 的逐行状态机算每次请求的 token。
   工作台的 Codex 对话也写在 rollout 里，所以 token 不从 data/conv 取（免得重复）；data/conv 只用来认出工作台对话（meta.native）和首字时间。
 - Antigravity：读 agy 各数据目录 conversations/*.db（SQLite＋protobuf），照 T3 解码和跨库去重；工作台 agy 对话的 token
-  若库里没有，用 data/conv 的 turn_end 补上（按原生会话 ID 去重）；费用只有 turn_end.cost（会话累计，按相邻两轮的差算到那一轮）。
+  若库里没有，用 data/conv 的 turn_end 补上（按原生会话 ID 去重）；turn_end.cost（会话累计，按相邻两轮的差算到那一轮）报了就用它。
+- 11-30 费用：Codex、agy 没有报费用的请求按 prices_p.py 的官方 API 价估算（Codex 按 service_tier 分标准 / Fast 档）；
+  侧栏 usage-summary 的 today 是三家合计（merge_summary）。
 
-移植自 T3 Code（MIT，Copyright (c) 2026 T3 Tools Inc.，v0.1.11）：
+移植自 T3 Code（MIT，Copyright (c) 2026 T3 Tools Inc.，v0.1.11，~/cwb-dev/r17/ref/t3code）：
   apps/server/src/provider/Drivers/codexUsage.ts            → read_codex_token_usage … parse_codex_record（Codex 状态机，逐句移植）
   apps/server/src/usage/usageTranscriptReader.ts             → read_codex_rollout、fnv1a、list_transcript_files（按块读、续读、防改写校验、未完行）
   apps/server/src/usage/usageScanCache.ts                    → CodexScanner 的缓存条目与 Hub.save_cache/load_cache（大小、修改时间、偏移、续读状态、尾行）
@@ -20,7 +22,7 @@
   packages/provider-core/src/server/usage.ts                 → total_tokens、parse_ts
   packages/contracts/src/usage.ts                            → UsageBucket 结构
 T3 没有的（速度、对话排行、子任务汇总、占周额度、轮数）按调研文档 §6.2 和接口契约自建。偏离 T3 的地方在注释里写“偏离 T3”。
-没移植：CodexUsageHistory.ts（读 T3 自己的编排库补 Codex 服务档，只影响定价；Codex 这里不折算钱）、CodexTurnTokenUsage.ts（协议实时
+没移植：CodexUsageHistory.ts（读 T3 自己的编排库补 Codex 服务档，只影响定价；rollout 里没有 thread_settings_applied 的按标准档估价）、CodexTurnTokenUsage.ts（协议实时
 累计，工作台 P 线在 prov_codex.py 已有）、LiteLLM 联网价表、价格覆盖、模型别名、多环境。
 
 server.py 只有一行挂接：import usage_p as UP; UP.setup(globals())。
@@ -39,6 +41,8 @@ import time
 import urllib.parse
 from datetime import datetime, timedelta
 
+import prices_p as PP
+
 NS = {}
 HUB = None
 
@@ -50,7 +54,7 @@ STREAMING_THRESHOLD_BYTES = 8 * 1024 * 1024   # 超过 8 MB 的单行不整行�
 READ_CHUNK_BYTES = 256 * 1024
 FORK_COPY_MAX_GAP_MS = 1000                   # codexUsage.ts：分叉时复制的历史在 1 秒内成批写入
 GENERATION_PAGE_ROWS, STEP_PAGE_ROWS = 1, 64  # antigravityUsageReader.ts
-CACHE_VERSION = 1
+CACHE_VERSION = 2  # 11-30：记录多了速度档（13 列），旧缓存整份不用、重扫一遍
 HEAD_BYTES = 64 * 1024
 
 RANGES = {'today': 1, '7d': 7, '30d': 30}
@@ -60,8 +64,9 @@ UNTITLED = '未命名对话'
 ZSTD_MODE = None  # None 自动（标准库 → zstd 命令行 → 跳过）；测试可设 'cli' / 'none'
 
 # 一条用量记录（T3 UsageRecord 的列表形式）：
-# [时间毫秒, 模型, 会话 ID, 未缓存输入, 缓存读, 缓存写, 输出, 思考, 去重键, 提供方给的费用, 轮 ID, 请求耗时毫秒]
-R_TS, R_MODEL, R_SID, R_U, R_C, R_CW, R_O, R_R, R_KEY, R_COST, R_TURN, R_MS = range(12)
+# [时间毫秒, 模型, 会话 ID, 未缓存输入, 缓存读, 缓存写, 输出, 思考, 去重键, 提供方给的费用, 轮 ID, 请求耗时毫秒, 速度档]
+# 速度档（11-30 加，T3 UsageRecord.speed）：standard / fast / ultrafast，Codex 按 service_tier 定价要用；agy 恒为 standard
+R_TS, R_MODEL, R_SID, R_U, R_C, R_CW, R_O, R_R, R_KEY, R_COST, R_TURN, R_MS, R_SPEED = range(13)
 
 
 def log(*a):
@@ -246,7 +251,7 @@ def _codex_request_record(state, usage, attr):
     """T3 codexRequestRecord：Codex 的 input 含缓存部分，未缓存输入＝input−缓存读−缓存写。"""
     i, c, w = usage['input_tokens'], usage['cached_input_tokens'], usage['cache_write_input_tokens']
     return [attr['timestampMs'], attr['model'], state['sessionId'], i - c - w, c, w, usage['output_tokens'],
-            usage['reasoning_output_tokens'], None, None, attr.get('turnId') or '', attr.get('ms')]
+            usage['reasoning_output_tokens'], None, None, attr.get('turnId') or '', attr.get('ms'), attr.get('speed') or 'standard']
 
 
 def parse_codex_record(parsed, state):
@@ -1111,7 +1116,7 @@ def agy_usage_candidates(sid, gens, steps, traj_ts, fallback_ts):
                 keys = [f'antigravity:{k}:{_agy_text(usage, k)}' for k in (11, 12, 7) if _agy_text(usage, k)]
                 ts = ent['ts'] if ent['ts'] is not None else (traj_ts if traj_ts is not None else fallback_ts)
                 rec = [ts, model, sid, u, c, cw, output, min(output, _agy_num(usage, 9)),
-                       keys[0] if keys else f'antigravity:{sid}:{source}:{index}:{ui}', None, '', ms]
+                       keys[0] if keys else f'antigravity:{sid}:{source}:{index}:{ui}', None, '', ms, 'standard']
                 out.append([rec, model_id, 4 if agy_is_concrete(model) else (1 if model else 0), keys,
                             2 if ent['ts'] is not None else (1 if traj_ts is not None else 0)])
     return out
@@ -1401,13 +1406,14 @@ class ConvReader:
 
 # ================================================================ 汇总（移植 usageAggregation.ts）
 # 汇总用的记录：用量记录（R_*）后面再加 [定价费用或 None, 缓存省下的钱]
-A_LIST, A_SAVED = 12, 13
+A_LIST, A_SAVED = 13, 14  # 只有 Claude 的记录带（usage.py 已算好的价和省下的钱）
 
 
 class Aggregator:
     """T3 UsageAggregator：有去重键的记录先合并所有副本（第一份决定落在哪个桶），finish() 时再计入；按天或按小时（本机时区）分桶。
     偏离 T3（接口契约）：hourStart 用本机时区的“YYYY-MM-DDTHH:00”（T3 是 UTC ISO 时间）；提供方用 claude/codex/agy；
-    费用：Claude 用 usage.py 内置价表（已有链路），Codex 未定价，agy 只有提供方给的费用（不联网拉 LiteLLM 价表）。"""
+    费用：Claude 用 usage.py 内置价表（已有链路）；11-30 起 Codex、agy 按 prices_p 的官方 API 价估算（提供方报了费用的仍以报的为准），
+    不联网拉 LiteLLM 价表。"""
 
     def __init__(self, since_ms, until_ms, hourly):
         self.since, self.until, self.hourly = since_ms, until_ms, hourly
@@ -1455,12 +1461,15 @@ class Aggregator:
 
     @staticmethod
     def price(rec):
-        """T3 priceUsage 的取舍：提供方给了费用就用它（providerReported），否则有价表的按价表（modelPriced），都没有是 unpriced。"""
+        """T3 priceUsage 的取舍：提供方给了费用就用它（providerReported），否则有价表的按价表（modelPriced），都没有是 unpriced。
+        Claude 的记录带 usage.py 算好的价（A_LIST）；11-30 起 Codex、agy 按 prices_p 的官方 API 价现算（合并副本后的 token 也对得上）。"""
         if rec[R_COST] is not None:
             return rec[R_COST], 'providerReported'
-        if len(rec) > A_LIST and rec[A_LIST] is not None:
-            return rec[A_LIST], 'modelPriced'
-        return 0.0, 'unpriced'
+        if len(rec) > A_LIST:
+            return (rec[A_LIST], 'modelPriced') if rec[A_LIST] is not None else (0.0, 'unpriced')
+        v = PP.list_cost(rec[R_MODEL], rec[R_TS], rec[R_U], rec[R_C], rec[R_CW], rec[R_O],
+                         rec[R_SPEED] if len(rec) > R_SPEED else 'standard')
+        return (v, 'modelPriced') if v is not None else (0.0, 'unpriced')
 
     def _accumulate(self, b, provider, rec):
         """T3 #accumulate。"""
@@ -1695,7 +1704,7 @@ class Hub:
 
         def ser(r):
             return [r[R_TS], intern(models, mi, r[R_MODEL]), intern(sess, si, r[R_SID]), r[R_U], r[R_C], r[R_CW], r[R_O], r[R_R],
-                    r[R_KEY], r[R_COST], r[R_TURN], r[R_MS]]
+                    r[R_KEY], r[R_COST], r[R_TURN], r[R_MS], r[R_SPEED]]
         with self.codex.lock:
             cf = {p: {'s': e['s'], 'm': e['m'], 'r': [ser(r) for r in e['r']], 't': [ser(r) for r in e['t']], 'mr': e['mr'],
                       'o': e['pos']['o'], 'gl': e['pos']['gl'], 'gh': e['pos']['gh'], 'cs': e['pos']['cs'],
@@ -1737,7 +1746,7 @@ class Hub:
         def de(rows):
             out = []
             for x in rows:
-                if not isinstance(x, list) or len(x) != 12:
+                if not isinstance(x, list) or len(x) != 13 or x[12] not in ('standard', 'fast', 'ultrafast'):
                     return None
                 ts, m, s = x[0], x[1], x[2]
                 if not _num(ts) or not isinstance(m, int) or not (0 <= m < len(models)) or not isinstance(s, int) or not (0 <= s < len(sess)):
@@ -1874,7 +1883,8 @@ class Hub:
         recs = []
         for x in rows:
             priced = bool(US.price_key(x[2]))
-            recs.append([x[0], x[2], x[1], x[3], x[5], x[6], x[4], 0, None, None, '', x[8], x[9] if priced else None, x[12] if priced else 0.0])
+            recs.append([x[0], x[2], x[1], x[3], x[5], x[6], x[4], 0, None, None, '', x[8], 'fast' if x[7] else 'standard',
+                         x[9] if priced else None, x[12] if priced else 0.0])
         speeds = [(x[0], type(u)._row_speed(x)) for x in rows]
         return {'q': q, 'rows': rows, 'recs': recs, 'speeds': speeds, 'scope': 'all' if scope == 'all' else 'wb'}
 
@@ -1908,8 +1918,11 @@ class Hub:
         raw=True（11-23，给 legacy() 用）：算到“去重后计入的记录”就返回，不出新字段。"""
         self.ensure_fresh()
         rng = rng if rng in RANGES else 'today'
-        provider = provider if provider in ORDER else 'all'
-        want = ORDER if provider == 'all' else (provider,)
+        if isinstance(provider, (tuple, list)):  # 11-30：today_summary 一次取几家（只配 raw=True 用）
+            want = tuple(p for p in ORDER if p in provider)
+        else:
+            provider = provider if provider in ORDER else 'all'
+            want = ORDER if provider == 'all' else (provider,)
         now = now or time.time()
         days = RANGES[rng]
         start, end = day_start_ms(now, days - 1), day_start_ms(now, -1)  # 时段：起始日零点到明天零点（本机时区）
@@ -2000,7 +2013,7 @@ class Hub:
                             o = g('output')
                             r = [int(ended), te.get('model') or '', native or c['sid'], g('input'), g('cachedInput'), g('cacheWrite'), o,
                                  min(o, g('reasoning')), 'agyconv:%s:%s' % (c['sid'], te.get('turnId')), delta, str(te.get('turnId') or ''),
-                                 None]
+                                 None, 'standard']
                             if total_tokens(r) > 0 or delta:
                                 extra.append(r)
                     if te.get('status') == 'completed' and _num(ended) and start <= ended < end:
@@ -2098,13 +2111,27 @@ class Hub:
                 'speed': {'providers': speed_providers, 'series': series, 'recent': recent},
                 'ranking': ranking, 'hasTasks': has_tasks}
 
+    def today_summary(self, now=None):
+        """11-30：侧栏账号行“今天 N 次请求 · $X”合计三家用——这里出 Codex、agy 今天的请求数、token、费用（prices_p 官方 API 价估算）。
+        记录和“全部”页同一批（query 去重后计入的）；首次扫描没完时照样给已扫到的，scanning 标出来。
+        cost：今天没有一条能定价的记录时为 None；unpriced：认不出价格的请求数（不计入费用）。"""
+        raw = self.query('today', ('codex', 'agy'), now=now, raw=True)
+        out = {}
+        for p in ('codex', 'agy'):
+            rows = raw['kept'][p]
+            priced = [Aggregator.price(r)[0] for r, s in rows if s != 'unpriced']
+            out[p] = {'requests': len(rows), 'tokens': sum(total_tokens(r) for r, _ in rows),
+                      'cost': round(sum(priced), 4) if priced else None,
+                      'unpriced': sum(1 for _, s in rows if s == 'unpriced'), 'scanning': bool(raw['scanning'].get(p))}
+        return out
+
     # ---- 11-23：Codex、Antigravity 的第十四轮老样式页
     LEGACY_HEAT_DAYS = 371  # 和 usage.py HEAT_DAYS 一样
 
     def legacy(self, rng='today', provider='codex', now=None):
         """用户 11-23 要求 Codex、Antigravity 也用第十四轮的老“用量”页（ux-j.js rUsage）：字段和 usage.py Usage.query() 一样
         （kpi、today、buckets、models、heat、sessions、recent）。记录取 query('30d', raw=True) 去重后计入的（和新页面同一批），再按时段筛。
-        和 Claude 的不同：Codex 没有价格，cost 为 None（界面不显示钱，换成 kpi.weekQuota“占周额度”）；agy 只有提供方报的费用；
+        和 Claude 的不同：11-30 起 Codex、agy 按官方 API 价估算（prices_p），认不出价格的模型 cost 为 None；Codex 另给 kpi.weekQuota“占周额度”；
         saved 为 None（没有价表算不出省下多少）；Codex 的请求耗时是估算（kpi.approxSpeed）。
         活跃度：扫描只覆盖最近 30 天（window_start），heatSince 之前的天没有统计。"""
         rng = rng if rng in RANGES else 'today'
@@ -2461,12 +2488,31 @@ def week_quota(rl, start, end):
     return round(total, 1) if any_in else None
 
 
+def merge_summary(claude, others):
+    """11-30：usage-summary 的三家合计。claude 是 usage.py summary() 原样的返回（{'scanning', 'today': {requests, tokens, cost}}）；
+    others 是 Hub.today_summary()。today 三家相加（费用只加能定价的）；scanning 任一家在首扫就为 True。"""
+    d = dict(claude or {})
+    ct = dict(d.get('today') or {})
+    provs = {'claude': {'requests': int(ct.get('requests') or 0), 'tokens': int(ct.get('tokens') or 0),
+                        'cost': round(float(ct.get('cost') or 0), 4), 'unpriced': 0, 'scanning': bool(d.get('scanning'))}}
+    for p in ('codex', 'agy'):
+        if p in (others or {}):
+            provs[p] = dict(others[p])
+    d['today'] = {'requests': sum(x['requests'] for x in provs.values()), 'tokens': sum(x['tokens'] for x in provs.values()),
+                  'cost': round(sum(x['cost'] or 0 for x in provs.values()), 4)}
+    d['providers'] = [dict(provs[p], id=p, label=LABELS[p]) for p in ORDER if p in provs]
+    d['scanning'] = any(x['scanning'] for x in provs.values())
+    return d
+
+
 # ================================================================ 挂到 server 上
 def setup(ns):
     """server.py import 后调用一次（导入时不扫任何目录）：
     1. 不动 server 的 USAGE（不换对象、不改参数、不包它的方法）；Claude 一栏只读它的 query()、build()。
     2. 包 API['usage']：原函数返回的字段一个不动，往里加 providers、usageBuckets、speed、ranking、hasTasks；provider 参数只过滤新字段。
-    3. 包 API['usage-summary']：返回原样，只在第一次调用时后台启动 Codex、agy 的首扫（和 usage 一样懒启动）。"""
+    3. 包 API['usage-summary']：第一次调用时后台启动 Codex、agy 的首扫（和 usage 一样懒启动）。
+       11-30 用户要求侧栏合计三家：today 的 requests、tokens、cost 加上 Codex、agy 今天的（官方 API 价估算），
+       分家的数放 providers（claude、codex、agy 各一项）；原来 Claude 的数挪到 providers.claude，today 不再只是 Claude。"""
     global NS, HUB
     NS = ns
     import providers as PV
@@ -2507,9 +2553,13 @@ def setup(ns):
     def api_usage_summary(b):
         d = orig_summary(b) if orig_summary else {}
         try:
-            HUB.start()  # 只起一次，后台跑；返回值原样
+            HUB.start()  # 只起一次，后台跑
         except Exception as e:
             log('启动用量扫描失败', repr(e))
-        return d
+        try:
+            return merge_summary(d, HUB.today_summary())
+        except Exception as e:
+            log('三家今日合计出错', repr(e))
+            return d
     if orig_summary:
         API['usage-summary'] = api_usage_summary

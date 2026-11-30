@@ -1,4 +1,4 @@
-"""第十三轮 G：在 Claude 工作台的对话里操作工作台界面。只用标准库。
+"""第十三轮 G：在风洞三叶的对话里操作工作台界面。只用标准库。
 
   python3 ~/claude-workbench/bin/cwb.py open <路径> [--line N]          右栏预览打开文件，可跳到第 N 行
   python3 ~/claude-workbench/bin/cwb.py web <网址>                      右栏网页预览打开网址
@@ -83,7 +83,7 @@ def call(port, token, name, body, timeout):
 def main(argv):
     port, token, sid = os.environ.get('CWB_PORT'), os.environ.get('CWB_TOKEN'), os.environ.get('CWB_SID')
     if not (port and token and sid):
-        die('这个命令只能在 Claude 工作台启动的对话里使用（缺少 CWB_PORT、CWB_TOKEN、CWB_SID 环境变量）。', 3)
+        die('这个命令只能在风洞三叶启动的对话里使用（缺少 CWB_PORT、CWB_TOKEN、CWB_SID 环境变量）。', 3)
     cmd, arg, opt = parse(argv)
     base = {'sid': sid, 'gen': os.environ.get('CWB_GEN', '')}
     if cmd == 'open':

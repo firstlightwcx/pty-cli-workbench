@@ -454,7 +454,7 @@ def probe_codex_temp(a, extra=True):
     doc = None
     try:
         try:
-            rpc.request('initialize', {'clientInfo': {'name': 'claude_workbench', 'title': 'Claude 工作台', 'version': '1.0'}}, CODEX_TIMEOUT)
+            rpc.request('initialize', {'clientInfo': {'name': 'claude_workbench', 'title': '风洞三叶', 'version': '1.0'}}, CODEX_TIMEOUT)
         except PV.RpcError:
             if extra and not rpc.alive():
                 rpc.close(1)

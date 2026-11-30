@@ -71,17 +71,17 @@ const put = (k, v) => (C.store && C.store.set ? C.store.set(k, v) : sset(k, v));
 const emit = (key, value) => { try { window.dispatchEvent(new CustomEvent('cwb:pref', {detail: {key, value}})); } catch {} };
 
 function sysNotify(title, text, sid) {
-  if (NATIVE) { native({type: 'notify', title: title || 'Claude 工作台', text: text || '', sid: sid || ''}); return; }
+  if (NATIVE) { native({type: 'notify', title: title || '风洞三叶', text: text || '', sid: sid || ''}); return; }
   if (!RealN || RealN.permission !== 'granted') return;
   try {
-    const n = new RealN(title || 'Claude 工作台', {body: text || '', tag: 'cwb-' + (sid || '') + '-' + (text || '').slice(0, 8), icon: '/static/icon.svg'});
+    const n = new RealN(title || '风洞三叶', {body: text || '', tag: 'cwb-' + (sid || '') + '-' + (text || '').slice(0, 8), icon: '/static/icon.svg'});
     n.onclick = () => { window.focus(); if (sid && sid !== S.cur) C.openSession(sid); n.close(); };
   } catch {}
 }
 /* “总是”：窗口在前台时 app.js 不发，这里补发（钩子在 setSideFlags 之前跑，S.busyMap 里还是上一次的状态） */
 chain('onEvent', ev => {
   if (pref('notify', 'bg') !== 'always' || !document.hasFocus()) return;
-  const title = sid => (C.sessTitle ? C.sessTitle(sid) : '') || 'Claude 工作台';
+  const title = sid => (C.sessTitle ? C.sessTitle(sid) : '') || '风洞三叶';
   if (ev.type === 'runner' && ev.sid) {
     const st = ev.state || {};
     if (S.busyMap[ev.sid] && !(st.alive && st.busy)) sysNotify(title(ev.sid), '回复完成', ev.sid);
@@ -517,7 +517,7 @@ if (!['model', 'total'].includes(U.stack)) U.stack = 'model';
 function stopUsage() { clearTimeout(U.timer); U.timer = 0; U.seq++; }
 /* 11-23：同一个老页面也给 Codex、Antigravity 用（ux-u.js 传 {provider}）：数据取 usage {range, legacy: 提供方}，字段和 Claude 的一样；
    不传参数时就是 Claude，和原来一模一样。和 Claude 不同的地方：没有价格时（kpi.cost 为 null）不显示钱，图表没有“费用”；
-   Codex 的“估算费用”换成“占周额度”；活跃度只统计 heatSince 之后 */
+   11-30 起两家都按官方 API 价估算费用，Codex 的“估算费用”卡下行写“占周额度”；活跃度只统计 heatSince 之后 */
 const PNAME = {codex: 'Codex', agy: 'Antigravity'};
 /* 11-26：Claude 统计范围，和 ux-u.js 共用偏好 cwb.uu.cscope：all（默认）含终端、VS Code；wb 只算工作台 */
 const cscope = () => { try { return JSON.parse(localStorage.getItem('cwb.uu.cscope')) === 'wb' ? 'wb' : 'all'; } catch { return 'all'; } };
@@ -568,18 +568,17 @@ const kpi = (k, v, d, full) => `<div class="sj-kpi"><div class="k">${k}</div><di
 /* 指标卡上的金额：上千美元不显示分（悬停看完整值）；“省下约”只到整数 */
 const usdK = n => (+n || 0) >= 1000 ? '$' + Math.round(+n).toLocaleString('en-US') : fmtUsd(n);
 const usdAbout = n => (+n || 0) >= 100 ? '$' + Math.round(+n).toLocaleString('en-US') : fmtUsd(n);
-/* 第三张指标卡：Claude 是“估算费用”（原样）；11-23 起 Codex 没有价格，换成“占周额度”（写法同 ux-u.js）；agy 有报的费用才显示金额 */
+/* 第三张指标卡：Claude 是“估算费用”（原样）。11-30 起 Codex、agy 也按官方 API 价估算（usage_p / prices_p）：
+   Codex 下行写“占周额度”（写法同 ux-u.js），没有可定价的请求时整张卡仍是占周额度；agy 认不出价格的模型不计入，下行写几次已估价 */
 function costKpi(d, n, range) {
   const k = d.kpi || {}, t = d.today || {};
   if (!U.prov) return kpi('估算费用', usdK(k.cost), range === 'today' ? '每次 ' + fmtUsd((k.cost || 0) / n) : '今天 ' + fmtUsd(t.cost), fmtUsd(k.cost));
-  if (k.cost == null && U.prov === 'codex') {
-    const w = k.weekQuota;
-    return kpi('占周额度', w != null && isFinite(w) ? `约 ${+w < 10 ? (+w).toFixed(1).replace(/\.0$/, '') : Math.round(+w)}%` : '—', '订阅计费，不算钱');
-  }
-  if (k.cost == null) return kpi('费用', '—', `${PNAME[U.prov]} 没有报告费用`);
-  const pr = k.pricedRequests != null ? +k.pricedRequests : n;  // 只有部分请求报了费用时不摊“每次”，直接写几次报了费用
-  return kpi('费用', usdK(k.cost), range !== 'today' ? '今天 ' + (t.cost == null ? '—' : fmtUsd(t.cost))
-    : pr >= (k.requests || 0) ? '每次 ' + fmtUsd(k.cost / n) : `${fmtInt(pr)} 次报了费用`, fmtUsd(k.cost));
+  const w = k.weekQuota, wq = U.prov === 'codex' && w != null && isFinite(w) ? `约 ${+w < 10 ? (+w).toFixed(1).replace(/\.0$/, '') : Math.round(+w)}%` : '';
+  if (k.cost == null && U.prov === 'codex') return kpi('占周额度', wq || '—', '模型不在官方价表里，不估价');
+  if (k.cost == null) return kpi('估算费用', '—', '模型不在官方价表里，不估价');
+  const pr = k.pricedRequests != null ? +k.pricedRequests : n;  // 只有部分请求能定价时不摊“每次”，直接写几次已估价
+  return kpi('估算费用', usdK(k.cost), wq ? '占周额度 ' + wq : range !== 'today' ? '今天 ' + (t.cost == null ? '—' : fmtUsd(t.cost))
+    : pr >= (k.requests || 0) ? '每次 ' + fmtUsd(k.cost / n) : `${fmtInt(pr)} 次已估价`, fmtUsd(k.cost));
 }
 /* 柱状图按模型堆叠：本范围用量前 4 的模型各一色（c1～c4），其余合并为“其他”（c0）；模型 Top 4 的占比条用同一套颜色 */
 const topIds = d => (d.models || []).slice(0, 4).map(m => m.id);
