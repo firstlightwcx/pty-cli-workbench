@@ -613,8 +613,10 @@ def refresh_agy():
         env['PATH'] = os.environ.get('PATH', '/usr/bin:/bin')
     out, code, err = '', None, ''
     try:
+        kw = ({'creationflags': getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0) | getattr(subprocess, 'CREATE_NO_WINDOW', 0)}
+              if os.name == 'nt' else {'start_new_session': True})
         proc = subprocess.Popen([exe, '-p', '/quota', '--output-format', 'json'], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kw)
     except OSError as e:
         p['unavailable'] = {'reason': 'probeFailed', 'text': 'Antigravity 命令运行不了'}
         log('agy 额度：起不来', repr(e))
@@ -625,7 +627,10 @@ def refresh_agy():
         out, err, code = o.decode('utf-8', 'replace'), e.decode('utf-8', 'replace'), proc.returncode
     except subprocess.TimeoutExpired:
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
+            if os.name == 'nt':
+                subprocess.run(['taskkill', '/T', '/F', '/PID', str(proc.pid)], capture_output=True)
+            else:
+                os.killpg(proc.pid, signal.SIGKILL)
         except OSError:
             pass
         try:
@@ -635,7 +640,11 @@ def refresh_agy():
         code = 'timeout'
     finally:
         try:
-            os.killpg(proc.pid, signal.SIGKILL)  # 整组收掉，不留进程（组长已退出时组号可能空了，忽略）
+            if os.name == 'nt':
+                if proc.poll() is None:
+                    subprocess.run(['taskkill', '/T', '/F', '/PID', str(proc.pid)], capture_output=True)
+            else:
+                os.killpg(proc.pid, signal.SIGKILL)  # 整组收掉，不留进程（组长已退出时组号可能空了，忽略）
         except OSError:
             pass
     if code == 'timeout':

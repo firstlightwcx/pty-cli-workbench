@@ -7,11 +7,12 @@
 # 空闲的判定：每个对话都不在回复中、不等确认、没有后台任务、钩子回合已结束、记录文件 30 秒没写、屏幕上没有转圈状态行，连续 5 次。
 # 第十六轮 P：Codex / Antigravity 对话由 server 直接持有（不在 ptyd 里），重启 server 会断开它们的回复，
 #   所以两种模式（含 --server-now）都要先等它们空闲（接口 prov-busy：没有在回复、等确认、排队的），连续 3 次才重启。
-import os, sys, time, json, signal, glob, re, urllib.request
+import os, sys, time, json, signal, glob, re, subprocess, urllib.request
 
-if os.fork(): sys.exit(0)
-os.setsid()
-if os.fork(): sys.exit(0)
+if os.name != 'nt':
+    if os.fork(): sys.exit(0)
+    os.setsid()
+    if os.fork(): sys.exit(0)
 
 W = os.path.dirname(os.path.abspath(__file__))
 PORT = int(os.environ.get('CWB_PORT', '47821'))

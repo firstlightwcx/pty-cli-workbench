@@ -76,7 +76,7 @@ def statusline_setting(orig=None):
 def inject(s):
     """build_settings 里调用：偏好开着就往 --settings 里加 statusLine。任何异常都不影响启动。"""
     try:
-        if not enabled() or not os.path.isfile(SCRIPT):
+        if os.name == 'nt' or not enabled() or not os.path.isfile(SCRIPT):
             return s
         os.makedirs(ctx_dir(), exist_ok=True)
         s['statusLine'] = statusline_setting()

@@ -1,24 +1,25 @@
 <div align="center">
 
 # 以 PTY 不改变模型请求头的方式运行 CLI
-### Claude 工作台 · `pty-cli-workbench`
+### 风洞三叶（原 Claude 工作台） · `pty-cli-workbench`
 
-**超轻量（~4 MB 源码 · 仅 1 个 Python 依赖）的原生桌面多 CLI 工作台**
-**真实伪终端（PTY）原样运行官方交互式 CLI · 不调 SDK · 不改模型请求头 · 远离第三方调用风控与封号风险**
+**超轻量（~4 MB 源码 · macOS 仅 1 个 Python 依赖）的跨平台多 CLI 桌面工作台**
+**真实伪终端（PTY / Windows ConPTY）原样运行官方交互式 CLI · 不调 SDK · 不改模型请求头 · 远离第三方调用风控与封号风险**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-2563eb.svg)](./LICENSE)
+[![Version](https://img.shields.io/badge/Version-v1.15-0ea5e9.svg)](https://github.com/firstlightwcx/pty-cli-workbench/releases)
 [![Source Size](https://img.shields.io/badge/Source%20Size-~4%20MB-16a34a.svg)](#对比其他开源客户端为什么选择本项目)
-[![Python Dependency](https://img.shields.io/badge/External%20Deps-1%20(pyte)-ea580c.svg)](./requirements.txt)
+[![Python Dependency](https://img.shields.io/badge/External%20Deps-pyte%20(+pywinpty%20on%20Win)-ea580c.svg)](./requirements.txt)
 [![Headers](https://img.shields.io/badge/Request%20Headers-100%25%20Official%20CLI-059669.svg)](#一核心特色为什么不改变模型请求头如此重要)
 [![Multi-CLI](https://img.shields.io/badge/CLIs-Claude%20%7C%20Codex%20%7C%20Antigravity-7c3aed.svg)](#二多-cli-统一工作台与跨家多智能体协同)
-[![Platform](https://img.shields.io/badge/macOS-Native%20WKWebView%20App-111827.svg)](#八快速开始与部署)
+[![Platform](https://img.shields.io/badge/Platform-macOS%20(arm64%20%7C%20x86__64)%20%7C%20Windows%20x64-111827.svg)](#八快速开始与安装包下载)
 
 [核心原理与防封号设计](#-一核心特色为什么不改变模型请求头如此重要) ·
 [与 T3 Code / Pi 对比](#-对比其他开源客户端为什么选择本项目) ·
 [多智能体协同](#-二多-cli-统一工作台与跨家多智能体协同) ·
 [完整功能全景](#-三完整桌面工程化能力全景) ·
 [Tailscale 远程控制](#-六tailscale-远程控制手机随时操控) ·
-[快速开始](#-八快速开始与部署)
+[安装包下载与快速开始](#-八快速开始与安装包下载)
 
 </div>
 
@@ -200,15 +201,19 @@ sequenceDiagram
 - **异常中断自动兜底**：若因系统休眠、关机或进程崩溃导致一轮回复未正常结束，自动标记「上次回复被中断 / 可继续」，点一下即可续跑；CLI 意外退出时保留退出码与退出前最后 20 行终端屏幕便于排错。
 - **精准进程组清理**：结束会话时先发 `SIGHUP` 给 CLI 进程组与 Bash 工具创建的子会话让其优雅收尾，超时再 `SIGKILL`，同时跳过用户用 `nohup` / `setsid` 拉起的常驻开发服务器。
 
-### 2. 极致的对话阅读与输入体验
+### 2. 极致的对话阅读、侧栏降噪与防丢体验
 
+- **跨项目「待处理」队列 & 顶栏提醒条（`ux-q.js`）**：侧栏顶部吸顶卡片跨所有项目汇总「等你确认」和「跑完未读」对话，不再挨个展开项目找红点；查看其他对话时顶栏下方出现「另外 N 个对话在等你 · 去处理 →」提示条。
+- **扁平降噪侧栏 & 多设备已读同步（`side-calm.css` / `marks`）**：项目树收敛为清晰的「项目 → 对话」两层 + 可折叠「更早」，项目行收起时也显示待处理/进行中/总数摘要；色彩克制，只把强调色留给「需要你」和「正在跑」；已读时间 `seen_at` 持久化在后台并通过 SSE 实时广播，电脑与手机远程 PWA 之间自动同步。
 - **过程自动折叠**：已结束的每一轮回复，自动将思考、工具调用与中间叙述折叠为一行 **`执行了 N 步 · 用时 X`**，最终结论直接呈现；跳转目标位于折叠内时自动展开；支持全局「展开全部 / 收起全部」。
 - **工具可视化增强**：为读文件、改/写文件、命令、搜索、网页、子代理等工具配专属类型图标，并在 Edit / MultiEdit / Write 标题后显示精确的 **`+12 −3`** 行数统计（基于后端完整输入计算）。
 - **提问刻度轨 & 极速导航**：滚动条旁常驻提问刻度轨（悬停预览提问、点击秒跳），支持 `⌥↑` / `⌥↓` 在历史提问间直接跳转；长会话按 300 条分页加载且保持滚动位置不跳动。
 - **对话内查找（`⌘F`）**：采用浏览器原生 CSS Custom Highlight API 高亮（不修改 DOM、不卡顿），支持自动展开折叠过程与自动往前分页搜索更早记录。
+- **发送防丢与重试状态兜底**：自动处理 `@路径` 结尾避免补全吞回车；消息若停在 CLI 输入框未提交，左栏显示「未发出」标签且对话内提供一键补发；完整识别 CLI 网络出错自动重试状态行并清理残字。
 - **回复可点文件 & 表格增强**：回复里的完整路径与行内裸文件名自动识别可点击（点击右栏预览、`⌘` 点击在访达显示、`⌥` 点击用默认程序打开、支持右键菜单）；Markdown 表格悬停一键 **复制为 Markdown / 复制为 CSV**；输入框粘贴 Excel / 网页表格自动转成 Markdown 表格。
 - **排队插话 & 模型待生效**：回复进行中直接输入即可排队（下一工具结束自动插入当前回复），支持撤回或 `⌘Enter` 立即插队发送；回复中切换模型或思考强度自动标为「待生效（`当前 → 已选`）」，可等本轮结束后无缝重启切换，也可一键「立即切换」。
 - **多端导出 & 柔和提示音**：支持一键导出完整过程为 Markdown 或图片内嵌的单文件 HTML；非当前对话完成或出错时通过 WebAudio 合成柔和提示音（可在菜单开关）；归档、删除单个/批量对话及已归档项目均支持 **10 秒内一键撤销**。
+- **一键检查更新 & 自动回退看守（`updater.py`）**：设置 → 关于页内置「检查更新 / 更新」，支持从 GitHub 三方合并更新（自动备份改动文件、编译校验 `.py` / JS），重启后台前启动独立看守进程，若新版启动异常自动回退到更新前版本；`native/` 变动时支持一键重新编译 App。
 
 ### 3. 代码审阅、按轮回退与自由分叉
 
@@ -233,16 +238,19 @@ sequenceDiagram
 
 ---
 
-## 四、额度、用量与速度中心（`quota_hub.py` + `usage_p.py`）
+## 四、额度、用量与速度中心（`quota_hub.py` + `usage_p.py` + `prices_p.py`）
 
-一屏掌握 **Claude / Codex / Antigravity** 三家消耗与性能，左下角账号栏常驻最紧额度进度条：
+一屏掌握 **Claude / Codex / Antigravity** 三家消耗与性能，左下角账号栏实时显示**三家今日合计请求与估算费用**（悬停看分家明细）及最紧额度进度条：
 
 - **三家额度监控与节奏预警**：
   - **Claude**：读取状态行写入的 `~/.claude/.crs-quota.json`（5 小时 / 周窗口）；
   - **Codex**：通过 `codex app-server` 读取 `account/rateLimits/read`；
   - **Antigravity**：通过 `agy -p "/quota" --output-format json` 读取多组窗口；
   - 计算匀速参考刻度与消耗节奏（超前 ≥5% 标偏快、滞后 ≥5% 标偏慢），任一窗口已用 ≥80% 或节奏偏快且剩余 <30% 时主动发送系统预警。
-- **用量与缓存统计**：支持按 **今天 / 7 天 / 30 天** 与按提供方筛选，展示总 Token、各家占比条、按小时/天趋势曲线、模型明细、对话排行（支持勾选「子任务算到父对话头上」）及精确缓存命中率。
+- **用量、官方 API 费用估算与范围切换**：
+  - **Claude** 支持一键切换 **「全部客户端（含终端 / VS Code）/ 只看工作台」**；
+  - **Codex & Antigravity** 内置官方 API 价表（[`prices_p.py`](./prices_p.py)，支持 OpenAI Standard / Fast / Ultrafast 与长上下文分档、Google Gemini 阶梯价），未在价表中的模型不凑数估价；
+  - 支持按 **今天 / 7 天 / 30 天** 与按提供方筛选，展示总 Token、各家占比条、按小时/天趋势曲线、模型明细、对话排行（支持勾选「子任务算到父对话头上」）及精确缓存命中率。
 - **真实输出速度面板**：按提供方与模型统计输出速度（tokens/s）、首字延迟（TTFT）、每轮用时（中位数 & P90），并附最近 20 轮实测明细。
 
 ---
@@ -296,23 +304,35 @@ python3 bin/cwb.py shot http://127.0.0.1:5173 --size 1280x800
 
 ---
 
-## 八、快速开始与部署
+## 八、快速开始与安装包下载
 
-### 环境要求
+### 方式一：直接下载一键安装包（推荐，免手动编译）
 
-- **操作系统**：macOS 13+（原生 Swift App 同时支持 Apple Silicon 与 Intel；其他 Unix/Linux 系统可直接以浏览器模式运行）
-- **Python**：3.9 及以上（推荐 3.11+；Python 3.14 可原生解压 Codex `.jsonl.zst` 归档）
+前往 **[GitHub Releases](https://github.com/firstlightwcx/pty-cli-workbench/releases)** 下载对应平台的压缩包，解压后双击安装脚本即可：
+
+| 平台 | 安装包 | 说明 |
+| :--- | :--- | :--- |
+| **新款 Mac（M1/M2/M3/M4 · Apple Silicon）** | `风洞三叶-macOS-AppleSilicon-arm64.zip` | 内含预编译原生 `arm64` `风洞三叶.app` + 离线依赖 wheels，双击 `安装.command` 即可 |
+| **老款 Intel Mac（x86_64）** | `风洞三叶-macOS-Intel-x86_64.zip` | 内含预编译原生 `x86_64` `风洞三叶.app` + 离线依赖 wheels，双击 `安装.command` 即可 |
+| **Windows 10 / 11（x64）** | `风洞三叶-Windows-x64.zip` | 基于 Windows 原生 ConPTY（`pywinpty`）零改头运行官方 CLI，双击 `安装.bat` 自动建桌面快捷方式并以 Edge/Chrome 独立应用窗口启动 |
+
+### 方式二：从源码安装
+
+#### 环境要求
+
+- **操作系统**：macOS 13+（Apple Silicon / Intel）或 Windows 10/11 x64（Linux 亦可通过浏览器模式运行）
+- **Python**：3.9 及以上（推荐 3.11+）
 - **官方 CLI**：已安装并登录 [Claude Code CLI](https://docs.anthropic.com/en/docs/claude-code)（终端里可直接运行 `claude`）
 - **可选 CLI**：按需安装官方 `codex`（Codex CLI）或 `agy`（Antigravity CLI）
 
-### 三步跑起来
+#### macOS / Linux 三步跑起来
 
 ```bash
 # 1. 克隆仓库（仅约 4 MB）
 git clone https://github.com/firstlightwcx/pty-cli-workbench.git
 cd pty-cli-workbench
 
-# 2. 一键安装：创建 .venv、安装唯一依赖 pyte、编译 macOS 原生 App 到 ~/Applications/Claude 工作台.app
+# 2. 一键安装：创建 .venv、安装唯一依赖 pyte、编译 macOS 原生 App 到 ~/Applications/风洞三叶.app
 chmod +x install.sh start.sh stop.sh native/build.sh
 ./install.sh
 
@@ -320,8 +340,23 @@ chmod +x install.sh start.sh stop.sh native/build.sh
 ./start.sh
 ```
 
+#### Windows 三步跑起来
+
+```bat
+:: 1. 克隆仓库
+git clone https://github.com/firstlightwcx/pty-cli-workbench.git
+cd pty-cli-workbench
+
+:: 2. 创建虚拟环境并安装依赖（pyte + pywinpty）
+python -m venv .venv
+.venv\Scripts\pip install -r requirements.txt
+
+:: 3. 启动工作台（自动拉起后台服务并打开 Edge/Chrome 独立应用窗口）
+start.bat
+```
+
 > **启动后强烈推荐第一时间验证请求头**：
-> 打开工作台 **设置 → 请求头自检**，点击「重新检测」，即可在本机零外发实测确认：
+> 打开工作台 **设置 → 关于 → 请求头自检**，点击「重新检测」，即可在本机零外发实测确认：
 > `User-Agent: claude-cli/<version> (external, cli)` 与 `x-app: cli`。
 
 ### 常用运维命令
@@ -336,8 +371,8 @@ chmod +x install.sh start.sh stop.sh native/build.sh
 # 修改后端/前端后不停 Claude 对话热重启服务（由 ptyd.py 保持 PTY 在线）
 .venv/bin/python -I restart_when_idle.py --server-now
 
-# 单独重新编译 macOS 原生 App
-./native/build.sh ~/Applications/"Claude 工作台.app"
+# 单独重新编译 macOS 原生 App（支持 CWB_ARCH=arm64 或 CWB_ARCH=x86_64）
+./native/build.sh ~/Applications/"风洞三叶.app"
 ```
 
 ### 运行单元测试

@@ -12,12 +12,11 @@ server 重新连上后先拿屏幕快照、再接实时输出，对话照常进�
 - 每个会话：非阻塞写队列（大段粘贴不卡循环）、输出 seq（累计字节数）、512KB 环形缓冲、一份 pyte 屏幕（出快照）、
   退出码和退出前屏幕最后 20 行、server 写入的不透明 meta。
 """
-import fcntl
 import hashlib
 import heapq
 import json
 import os
-import pty
+import queue
 import re
 import selectors
 import signal
@@ -25,10 +24,17 @@ import socket
 import struct
 import subprocess
 import sys
-import termios
 import threading
 import time
 from collections import deque
+
+IS_WIN = sys.platform == 'win32'
+if IS_WIN:
+    import msvcrt
+else:
+    import fcntl
+    import pty
+    import termios
 
 import pyte
 from wcwidth import wcwidth
@@ -59,8 +65,21 @@ BUILD = build_id()
 
 
 def paths(run_dir, port):
-    return {'sock': os.path.join(run_dir, f'ptyd-{port}.sock'), 'lock': os.path.join(run_dir, f'ptyd-{port}.lock'),
-            'log': os.path.join(run_dir, f'ptyd-{port}.log')}
+    return {'sock': os.path.join(run_dir, f'ptyd-{port}.sock'), 'addr': os.path.join(run_dir, f'ptyd-{port}.addr'),
+            'lock': os.path.join(run_dir, f'ptyd-{port}.lock'), 'log': os.path.join(run_dir, f'ptyd-{port}.log')}
+
+
+def connect_sock(p):
+    """连接 ptyd：macOS/Linux 走 Unix 套接字，Windows 走本机 127.0.0.1 临时 TCP 端口。"""
+    if IS_WIN:
+        with open(p['addr'], encoding='utf-8') as f:
+            port = int(json.load(f)['port'])
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.connect(('127.0.0.1', port))
+        return s
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.connect(p['sock'])
+    return s
 
 
 def pack(hdr, body=b''):
@@ -260,6 +279,10 @@ class Session:
         self.code, self.tail, self.exited_at = None, '', 0.0
         self.closing, self.closed_by = False, ''  # closed_by：close＝server 要求结束；ptyd-exit＝守护进程自己退出时结束的
         self.subs = set()
+        self.wproc = None  # Windows ConPTY (winpty.PtyProcess)
+
+    def has_io(self):
+        return (self.wproc is not None) if IS_WIN else (self.fd >= 0)
 
     def info(self):
         return {'key': self.key, 'pid': self.pid, 'alive': self.alive, 'code': self.code, 'tail': self.tail if not self.alive else '',
@@ -284,11 +307,29 @@ class Daemon:
         self.quitting, self.quit_at, self.quit_why = False, 0.0, ''
         self.started = self.last_busy = time.time()
         self.lockfd = -1
+        self.win_q = queue.Queue()
+        self.wake_w = None
+        self.win_stop = False
 
     # ---- 启动
     def acquire(self):
         """单例：拿不到锁说明已有守护进程，直接退出，不碰套接字（否则会把正在用的套接字删掉）。"""
         os.makedirs(self.run_dir, exist_ok=True)
+        if IS_WIN:
+            fd = os.open(self.p['lock'], os.O_RDWR | os.O_CREAT)
+            try:
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            except OSError:
+                os.close(fd)
+                return False
+            try:
+                os.lseek(fd, 0, os.SEEK_SET)
+                os.write(fd, f'{os.getpid():<16}\n'.encode())
+            except OSError:
+                pass
+            self.lockfd = fd
+            return True
         fd = os.open(self.p['lock'], os.O_RDWR | os.O_CREAT, 0o600)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -300,7 +341,33 @@ class Daemon:
         self.lockfd = fd  # 一直开着；进程退出时锁自动释放（fd 默认不继承，CLI 拿不到）
         return True
 
+    def _win_poke(self):
+        if self.wake_w is not None:
+            try:
+                self.wake_w.send(b'1')
+            except OSError:
+                pass
+
     def listen(self):
+        if IS_WIN:
+            srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            srv.bind(('127.0.0.1', 0))
+            srv.listen(16)
+            srv.setblocking(False)
+            self.srv = srv
+            self.sel.register(srv, selectors.EVENT_READ, ('listen', None))
+            tmp = self.p['addr'] + '.tmp'
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump({'port': srv.getsockname()[1], 'pid': os.getpid()}, f)
+            os.replace(tmp, self.p['addr'])
+            r, w = socket.socketpair()
+            r.setblocking(False)
+            w.setblocking(False)
+            self.wake_r, self.wake_w = r, w
+            self.sel.register(r, selectors.EVENT_READ, ('win_wake', None))
+            for s in (signal.SIGTERM, signal.SIGINT):
+                signal.signal(s, lambda *_: (setattr(self, 'win_stop', True), self._win_poke()))
+            return
         try:
             os.unlink(self.p['sock'])  # 拿到了锁，残留的套接字文件是上一个守护进程的
         except FileNotFoundError:
@@ -331,7 +398,7 @@ class Daemon:
 
     # ---- 主循环
     def run(self):
-        log('已启动', 'pid', os.getpid(), 'proto', PROTO, 'build', BUILD, self.p['sock'])
+        log('已启动', 'pid', os.getpid(), 'proto', PROTO, 'build', BUILD, self.p['addr'] if IS_WIN else self.p['sock'])
         self.at(1.0, self.tick)
         while True:
             now = time.time()
@@ -361,9 +428,30 @@ class Daemon:
                         self.accept()
                     elif kind == 'wake':
                         self.on_signals()
+                    elif kind == 'win_wake':
+                        self.on_win_wake()
                 except Exception as e:
                     log('处理事件异常', kind, repr(e))
         self.exit_now()
+
+    def on_win_wake(self):
+        try:
+            while self.wake_r.recv(512):
+                pass
+        except OSError:
+            pass
+        if self.win_stop and not self.quitting:
+            log('收到停止信号：结束所有 CLI 后退出')
+            self.begin_quit('ptyd-exit', close=True)
+        while True:
+            try:
+                s, data = self.win_q.get_nowait()
+            except queue.Empty:
+                break
+            if data is None:
+                self.on_eof(s)
+            else:
+                self.on_pty_data(s, data)
 
     def tick(self):
         """每秒：补查一次子进程（SIGCHLD 可能合并）、清理过期的已退出记录、没人用时自己退出。"""
@@ -404,6 +492,18 @@ class Daemon:
             obj.events = want
 
     def spawn(self, key, argv, env, cwd, rows, cols, meta):
+        if IS_WIN:
+            try:
+                import winpty
+            except ImportError as e:
+                raise RuntimeError('Windows 需要安装 pywinpty 才能以 ConPTY 运行官方 CLI（pip install pywinpty）') from e
+            wp = winpty.PtyProcess.spawn(argv, cwd=cwd, env=env, dimensions=(rows, cols))
+            s = Session(key, int(wp.pid), -1, rows, cols, cwd, meta)
+            s.wproc = wp
+            self.sessions[key] = s
+            threading.Thread(target=self._win_reader, args=(s,), daemon=True).start()
+            log('启动 claude (ConPTY)', key, 'pid', s.pid, cwd)
+            return s
         winsz = struct.pack('HHHH', rows, cols, 0, 0)
         pid, fd = pty.fork()
         if pid == 0:
@@ -427,18 +527,29 @@ class Daemon:
         log('启动 claude', key, 'pid', pid, cwd)
         return s
 
-    def pty_read(self, s):
-        if s.fd < 0:
-            return
+    def _win_reader(self, s):
+        wp = s.wproc
         try:
-            data = os.read(s.fd, 65536)
-        except BlockingIOError:
-            return
-        except OSError:
-            data = b''  # EIO：从端都关了
-        if not data:
-            self.on_eof(s)
-            return
+            while wp and wp.isalive():
+                try:
+                    chunk = wp.read(4096)
+                except EOFError:
+                    break
+                except OSError:
+                    break
+                if not chunk:
+                    if not wp.isalive():
+                        break
+                    time.sleep(0.02)
+                    continue
+                data = chunk.encode('utf-8', 'replace') if isinstance(chunk, str) else bytes(chunk)
+                self.win_q.put((s, data))
+                self._win_poke()
+        finally:
+            self.win_q.put((s, None))
+            self._win_poke()
+
+    def on_pty_data(self, s, data):
         s.seq += len(data)
         s.ring += data
         if len(s.ring) > RING:
@@ -451,7 +562,36 @@ class Daemon:
         for c in list(s.subs):
             self.csend(c, hdr, data)
 
+    def pty_read(self, s):
+        if s.fd < 0:
+            return
+        try:
+            data = os.read(s.fd, 65536)
+        except BlockingIOError:
+            return
+        except OSError:
+            data = b''  # EIO：从端都关了
+        if not data:
+            self.on_eof(s)
+            return
+        self.on_pty_data(s, data)
+
     def pty_flush(self, s):
+        if IS_WIN:
+            while s.wq and s.wproc is not None:
+                item = s.wq[0]
+                data, off = item[0], item[1]
+                try:
+                    if off < len(data):
+                        s.wproc.write(data[off:].decode('utf-8', 'replace'))
+                        item[1] = len(data)
+                except Exception:
+                    self.fail_writes(s)
+                    break
+                s.wq.popleft()
+                if item[2] is not None:
+                    self.csend(item[3], {'op': 'ok', 'id': item[2]})
+            return
         while s.wq and s.fd >= 0:
             item = s.wq[0]
             data, off = item[0], item[1]
@@ -479,7 +619,7 @@ class Daemon:
                 self.csend(item[3], {'op': 'err', 'id': item[2], 'error': '终端已关闭'})
 
     def on_eof(self, s):
-        if s.fd >= 0 and s.events:
+        if not IS_WIN and s.fd >= 0 and s.events:
             try:
                 self.sel.unregister(s.fd)
             except Exception:
@@ -490,6 +630,16 @@ class Daemon:
 
     def check_exit(self, s):
         if not s.alive:
+            return
+        if IS_WIN:
+            if not s.reaped and (s.wproc is None or not s.wproc.isalive()):
+                s.reaped = True
+                s.code = getattr(s.wproc, 'exitstatus', None)
+            if s.reaped and s.eof:
+                self.finish(s)
+            elif s.reaped and not s.eof_timer:
+                s.eof_timer = True
+                self.at(1.5, lambda: None if s.eof else self.on_eof(s))
             return
         if not s.reaped:
             try:
@@ -515,6 +665,12 @@ class Daemon:
         except Exception:
             s.tail = ''
         self.fail_writes(s)
+        if IS_WIN and s.wproc is not None:
+            try:
+                s.wproc.close(force=True)
+            except Exception:
+                pass
+            s.wproc = None
         if s.fd >= 0:
             try:
                 os.close(s.fd)
@@ -531,10 +687,13 @@ class Daemon:
             return
         if s.closing:
             if grace <= 0 and not s.reaped:
-                try:
-                    os.kill(s.pid, signal.SIGKILL)
-                except OSError:
-                    pass
+                if IS_WIN:
+                    subprocess.run(['taskkill', '/T', '/F', '/PID', str(s.pid)], capture_output=True)
+                else:
+                    try:
+                        os.kill(s.pid, signal.SIGKILL)
+                    except OSError:
+                        pass
             return
         s.closing, s.closed_by = True, why
         threading.Thread(target=self.terminate, args=(s, grace), daemon=True).start()
@@ -543,6 +702,24 @@ class Daemon:
         """后台线程：先记下后代进程，给 CLI 的进程组发 SIGHUP（相当于关掉终端，CLI 自己收尾），超时 SIGKILL，最后清理留下的子进程。
         只发信号、读 s.reaped（主循环 waitpid 后置位），不碰 fd。"""
         pid = s.pid
+        if IS_WIN:
+            wp = s.wproc
+            try:
+                if wp and wp.isalive():
+                    wp.terminate(force=False)
+            except Exception:
+                pass
+            end = time.time() + grace
+            while not s.reaped and time.time() < end:
+                time.sleep(0.1)
+            if not s.reaped:
+                subprocess.run(['taskkill', '/T', '/F', '/PID', str(pid)], capture_output=True)
+                try:
+                    if wp:
+                        wp.terminate(force=True)
+                except Exception:
+                    pass
+            return
         try:
             fam = cli_family(pid, s.meta.get('gen') or s.key)
         except Exception as e:
@@ -678,29 +855,51 @@ class Daemon:
                            int(hdr.get('cols') or 160), hdr.get('meta'))
             self.reply(c, hdr, key=key, pid=s.pid)
         elif op == 'input':
-            if not s or not s.alive or s.fd < 0:
+            if not s or not s.alive or not s.has_io():
                 if hdr.get('id') is not None:
                     self.csend(c, {'op': 'err', 'id': hdr['id'], 'error': '这个会话没有在运行'})
                 return
             s.wq.append([body, 0, hdr.get('id'), c])
             self.pty_flush(s)
         elif op == 'resize':
-            if s and s.alive and s.fd >= 0:
+            if s and s.alive and s.has_io():
                 rows, cols = int(hdr['rows']), int(hdr['cols'])
-                fcntl.ioctl(s.fd, termios.TIOCSWINSZ, struct.pack('HHHH', rows, cols, 0, 0))
+                if IS_WIN:
+                    try:
+                        s.wproc.setwinsize(rows, cols)
+                    except Exception:
+                        pass
+                else:
+                    fcntl.ioctl(s.fd, termios.TIOCSWINSZ, struct.pack('HHHH', rows, cols, 0, 0))
                 s.rows, s.cols = rows, cols
                 s.screen.resize(rows, cols)
             self.reply(c, hdr)
         elif op == 'redraw':
             # 兜底：缩一行再还原，CLI 收到 SIGWINCH 后整屏重画（实测 2.1.321 会重画）。这份屏幕和 server 的都跟着收到重画的字节
-            if s and s.alive and s.fd >= 0:
-                fd, rows, cols = s.fd, s.rows, s.cols
-                fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', max(2, rows - 1), cols, 0, 0))
+            if s and s.alive and s.has_io():
+                rows, cols = s.rows, s.cols
+                if IS_WIN:
+                    wp = s.wproc
+                    try:
+                        wp.setwinsize(max(2, rows - 1), cols)
+                    except Exception:
+                        pass
 
-                def back():
-                    if s.alive and s.fd == fd:
-                        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', s.rows, s.cols, 0, 0))
-                self.at(0.15, back)
+                    def back_w():
+                        if s.alive and s.wproc is wp:
+                            try:
+                                wp.setwinsize(s.rows, s.cols)
+                            except Exception:
+                                pass
+                    self.at(0.15, back_w)
+                else:
+                    fd = s.fd
+                    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', max(2, rows - 1), cols, 0, 0))
+
+                    def back():
+                        if s.alive and s.fd == fd:
+                            fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', s.rows, s.cols, 0, 0))
+                    self.at(0.15, back)
             self.reply(c, hdr)
         elif op == 'close':
             if s:
@@ -776,10 +975,11 @@ class Daemon:
             for key, ev in self.sel.select(0.1):
                 if key.data[0] == 'client' and ev & selectors.EVENT_WRITE:
                     self.client_flush(key.data[1])
-        try:
-            os.unlink(self.p['sock'])  # 还拿着锁，删的是自己的套接字
-        except OSError:
-            pass
+        for k in ('sock', 'addr'):
+            try:
+                os.unlink(self.p[k])  # 还拿着锁，删的是自己的套接字/地址文件
+            except OSError:
+                pass
         log('退出', self.quit_why)
         os._exit(0)
 

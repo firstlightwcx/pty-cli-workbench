@@ -27,6 +27,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -1065,8 +1066,9 @@ class Rpc:
         self.errf.flush()
         # 单独一个进程组（组号＝它的 PID）：它退出后用 SIGHUP 收掉组里剩下的子进程（MCP 服务、后台 git fetch 等），
         # 和关掉终端时 Claude 那边的清理规则一样；nohup、另起会话的常驻进程不受影响
-        self.p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.errf, cwd=cwd, env=env,
-                                  start_new_session=True)
+        kw = ({'creationflags': getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0) | getattr(subprocess, 'CREATE_NO_WINDOW', 0)}
+              if sys.platform == 'win32' else {'start_new_session': True})
+        self.p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.errf, cwd=cwd, env=env, **kw)
         self.pid = self.p.pid
         self.started = time.time()
         threading.Thread(target=self._read, daemon=True).start()
@@ -1176,6 +1178,12 @@ class Rpc:
             pass
 
     def hup_group(self):
+        if sys.platform == 'win32':
+            try:
+                subprocess.run(['taskkill', '/T', '/F', '/PID', str(self.pid)], capture_output=True)
+            except OSError:
+                pass
+            return
         try:
             os.killpg(self.pid, signal.SIGHUP)
         except (ProcessLookupError, PermissionError, OSError):
@@ -1237,6 +1245,8 @@ class Adapter:
     def reap_orphans(self):
         """上一个 server 留下的协议进程组（正常情况下它读到 EOF 就退出了，但它起的后台子进程可能还在）：
         按记录的组号找，只收已经成了孤儿（父进程是 1）的成员；组长还在时要求命令行对得上；记录超过 3 天不动。不按名字杀。"""
+        if sys.platform == 'win32':
+            return
         try:
             d = json.load(open(self.pidfile()))
         except Exception:

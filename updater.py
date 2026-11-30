@@ -117,6 +117,8 @@ def ok_xcode():
 
 
 def find_bin(name):
+    if os.name == 'nt':
+        return shutil.which(name, path=login_env().get('PATH') or '') or shutil.which(name)
     cands = [shutil.which(name, path=login_env().get('PATH') or '') or '', '/opt/homebrew/bin/' + name, '/usr/local/bin/' + name, '/usr/bin/' + name]
     for p in cands:
         if p and os.access(p, os.X_OK):

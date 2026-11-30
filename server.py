@@ -32,6 +32,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 import pyte
 from wcwidth import wcswidth, wcwidth
 
+IS_WIN = sys.platform == 'win32'
 ROOT = os.path.dirname(os.path.abspath(__file__))
 HOME = os.path.expanduser('~')
 PROJECTS_DIR = os.path.join(HOME, '.claude', 'projects')
@@ -137,6 +138,15 @@ def save_conf(c):
 
 def capture_login_env():
     """取一份和新开终端一致的环境变量，并去掉宿主程序注入的 claude 相关变量。"""
+    if IS_WIN:
+        env = dict(os.environ)
+        for k in list(env):
+            ku = k.upper()
+            if ku.startswith(('CLAUDE_CODE_', 'CLAUDE_AGENT_SDK', 'VSCODE_')) or ku in (
+                    'CLAUDECODE', 'CLAUDE_PID', 'CLAUDE_EFFORT', 'TERM_PROGRAM', 'TERM_PROGRAM_VERSION'):
+                env.pop(k, None)
+        env.update(TERM='xterm-256color', COLORTERM='truecolor', PYTHONUTF8='1')
+        return env
     shell = os.environ.get('SHELL') or '/bin/zsh'
     user = os.environ.get('USER') or os.path.basename(HOME)
     base = {'HOME': HOME, 'USER': user, 'LOGNAME': user, 'SHELL': shell, 'TERM': 'xterm-256color',
@@ -167,7 +177,8 @@ def build_settings(opts=None):
     """--settings 的内容：钩子；第十四轮 I：对话开了 Fast、模型又支持时加 fastMode（CLI 的 IH() 见到
     flagSettings.fastMode===true 会跳过组织状态检查）。只按对话生效，不写 ~/.claude/settings.json。"""
     def h(ev, timeout):
-        return {'type': 'command', 'command': f'{shlex.quote(PY)} -I {shlex.quote(HOOK)} {ev}', 'timeout': timeout}
+        cmd = subprocess.list2cmdline([PY, '-I', HOOK, ev]) if IS_WIN else f'{shlex.quote(PY)} -I {shlex.quote(HOOK)} {ev}'
+        return {'type': 'command', 'command': cmd, 'timeout': timeout}
     s = {'hooks': {
         'PermissionRequest': [{'matcher': '*', 'hooks': [h('permission', 3600)]}],
         'UserPromptSubmit': [{'hooks': [h('busy', 10)]}],
@@ -1433,7 +1444,8 @@ class PtydClient:
             self._spawn()
             for _ in range(60):
                 time.sleep(0.1)
-                if self.proc and self.proc.poll() is not None and not os.path.exists(self.p['sock']):
+                ep = self.p['addr' if IS_WIN else 'sock']
+                if self.proc and self.proc.poll() is not None and not os.path.exists(ep):
                     break
                 if self._connect():
                     return True
@@ -1446,18 +1458,18 @@ class PtydClient:
     def _spawn(self):
         # start_new_session：自己一个会话，server 退出不影响它；它的“负责进程”仍随 server 归到 App
         with open(self.p['log'], 'ab') as lf:
+            kw = ({'creationflags': getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0) | getattr(subprocess, 'CREATE_NO_WINDOW', 0)}
+                  if IS_WIN else {'start_new_session': True, 'close_fds': True})
             self.proc = subprocess.Popen([PY, '-I', PTYD_PY, '--port', str(PORT), '--run-dir', RUN_DIR], cwd=ROOT,
-                                         stdin=subprocess.DEVNULL, stdout=lf, stderr=lf, start_new_session=True, close_fds=True)
+                                         stdin=subprocess.DEVNULL, stdout=lf, stderr=lf, **kw)
         log('拉起终端守护进程', self.proc.pid)
 
     def _connect(self):
         if self.sock:
             return True
-        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
-            s.connect(self.p['sock'])
+            s = PT.connect_sock(self.p)
         except OSError:
-            s.close()
             return False
         s.settimeout(30)
         self.sock, self.bye = s, False
@@ -3362,6 +3374,10 @@ def reveal(path, cwd, sid=None):
     p = resolve_path(path, cwd, sid)
     if not p:
         return False
+    if IS_WIN:
+        np = os.path.normpath(p)
+        subprocess.Popen(['explorer', np] if os.path.isdir(np) else ['explorer', '/select,', np])
+        return True
     subprocess.Popen(['open', p] if os.path.isdir(p) else ['open', '-R', p])
     return True
 
@@ -3370,6 +3386,9 @@ def open_path(path, cwd, sid=None):
     p = resolve_path(path, cwd, sid)
     if not p:
         return False
+    if IS_WIN:
+        os.startfile(os.path.normpath(p))
+        return True
     subprocess.Popen(['open', p])
     return True
 
@@ -3396,6 +3415,20 @@ def read_image(sid, off, path):
 
 
 def trash(paths):
+    if IS_WIN:
+        ok = True
+        for x in paths:
+            try:
+                ps = ('Add-Type -AssemblyName Microsoft.VisualBasic; '
+                      'if (Test-Path -LiteralPath $args[0] -PathType Container) '
+                      '{ [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($args[0], "OnlyErrorDialogs", "SendToRecycleBin") } '
+                      'else { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($args[0], "OnlyErrorDialogs", "SendToRecycleBin") }')
+                r = subprocess.run(['powershell', '-NoProfile', '-Command', ps, os.path.normpath(x)], capture_output=True, timeout=30)
+                if r.returncode != 0:
+                    ok = False
+            except Exception:
+                ok = False
+        return ok
     js = ('ObjC.import("Foundation");function run(argv){var fm=$.NSFileManager.defaultManager,n=0;'
           'argv.forEach(function(p){if(fm.trashItemAtURLResultingItemURLError($.NSURL.fileURLWithPath(p),null,null))n++;});'
           'return String(n);}')
@@ -3486,6 +3519,8 @@ def model_list():
 
 
 def osa(script):
+    if IS_WIN:
+        return ''
     try:
         p = subprocess.run(['osascript', '-e', script], capture_output=True, text=True, timeout=900)
         return p.stdout.strip() if p.returncode == 0 else ''
@@ -5244,6 +5279,8 @@ def sched_hist_set(tid, rid, **kw):
 
 def sched_awake_start():
     """运行期间保持唤醒：caffeinate 跟着本服务进程（-w），服务意外退出它也会自己结束。"""
+    if IS_WIN:
+        return None
     try:
         return subprocess.Popen(['/usr/bin/caffeinate', '-i', '-s', '-w', str(os.getpid())], stdin=subprocess.DEVNULL,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
@@ -5666,7 +5703,7 @@ def api_usage_summary(b):
 APP_VERSION = '1.15'  # 11-30：原来显示“1.0 · 第 15 轮”，改成一个版本号
 UA_RE = re.compile(r'^claude-cli/\S+ \(external, cli\)$')
 UA_PATH = os.path.join(RUN_DIR, 'ua-check.json')
-UA_DIR = '/tmp/cwb-uacheck'
+UA_DIR = os.path.join(tempfile.gettempdir(), 'cwb-uacheck') if IS_WIN else '/tmp/cwb-uacheck'
 UA_LOCK = threading.Lock()
 CLI_VER = {}
 
@@ -5746,6 +5783,8 @@ def ua_check_run(limit=50.0, extra=None):
     """用本机临时抓包网关跑一次真实 CLI（伪终端、交互模式，环境沿用 LOGIN_ENV，只用 --settings 的 env 改网关地址）：
     处理信任弹窗，输入框出现后发一句话，抓到第一条 /v1/messages 的请求头就结束 CLI，再删掉这次的会话记录。
     等待最多 50 秒，加上结束进程和清理，整个过程在 60 秒内。"""
+    if IS_WIN:
+        return _ua_check_run_win(limit=limit, extra=extra)
     import fcntl
     import select
     import termios
@@ -5838,7 +5877,7 @@ def ua_check_run(limit=50.0, extra=None):
 # 工作台自己补：一轮结束后，用一个隐藏的交互式 CLI（Haiku、--tools "" 不带任何工具、不连 MCP、不加载技能）
 # 按第一问和第一段回复起一个 12 字以内的中文标题。请求头与平时一样是 claude-cli/<版本> (external, cli)。
 # 标题只存在 .run/titles.json，不改对话记录；优先级：工作台里改的名字 > CLI 的标题 > 自动标题 > 第一句话。
-TITLE_DIR = '/tmp/cwb-titler'
+TITLE_DIR = os.path.join(tempfile.gettempdir(), 'cwb-titler') if IS_WIN else '/tmp/cwb-titler'
 TITLE_PATH = os.path.join(RUN_DIR, 'titles.json')
 TITLE_MODEL = 'claude-haiku-5-5'
 TITLE_DAYS = 14          # 启动一分钟后，给最近 14 天、还没有标题的对话补标题（最多 40 个）
@@ -5935,8 +5974,91 @@ def title_reply(sid):
     return ''
 
 
+def _ua_check_run_win(limit=50.0, extra=None):
+    """Windows ConPTY 请求头自检（使用 pywinpty 对接本机临时 CaptureGateway）。"""
+    t0 = time.time()
+    res = {'ok': False, 'ua': '', 'xapp': '', 'ms': 0, 'at': int(t0 * 1000)}
+    gw = US.CaptureGateway()
+    sid, wp = str(uuid.uuid4()), None
+    try:
+        import winpty
+        os.makedirs(UA_DIR, exist_ok=True)
+        argv = [CLAUDE, '--session-id', sid, '--settings', json.dumps({'env': {'ANTHROPIC_BASE_URL': f'http://127.0.0.1:{gw.port}'}})]
+        if extra:
+            argv = [CLAUDE, '--session-id', sid, '--settings', json.dumps(dict(extra.get('settings') or {}, env={'ANTHROPIC_BASE_URL': f'http://127.0.0.1:{gw.port}'}))] + list(extra.get('args') or [])
+        wp = winpty.PtyProcess.spawn(argv, cwd=UA_DIR, env=dict(LOGIN_ENV or os.environ), dimensions=(ROWS, COLS))
+        screen = pyte.Screen(COLS, ROWS)
+        stream = pyte.ByteStream(screen)
+        q_out = queue.Queue()
+
+        def _rd():
+            try:
+                while wp.isalive():
+                    ch = wp.read(4096)
+                    if ch:
+                        q_out.put(ch.encode('utf-8', 'replace') if isinstance(ch, str) else bytes(ch))
+            except Exception:
+                pass
+            q_out.put(None)
+        threading.Thread(target=_rd, daemon=True).start()
+        typed_at = acted = 0.0
+        while time.time() - t0 < limit and not gw.got.is_set():
+            try:
+                data = q_out.get(timeout=0.2)
+            except queue.Empty:
+                data = b''
+            if data is None:
+                res['error'] = 'CLI 提前退出了'
+                break
+            if data:
+                stream.feed(data)
+            if time.time() - acted < 1.5:
+                continue
+            lines = [norm_line(l) for l in safe_display(screen, panel_col(screen))]
+            dl = parse_dialog(lines)
+            if dl:
+                if dl['kind'] == 'trust':
+                    idx = next((i for i, o in enumerate(dl['options']) if 'yes' in o['label'].lower()), 0)
+                    keys = ('\x1b[B' if idx > dl['cur'] else '\x1b[A') * abs(idx - dl['cur']) + '\r'
+                    wp.write(keys)
+                    acted = time.time()
+                    continue
+                res['error'] = '出现了没认出的弹窗：' + (dl.get('text') or '')[-80:]
+                break
+            rules = [i for i, l in enumerate(lines) if RULE_RE.match(l.strip())]
+            ready = any(lines[a + 1].lstrip().startswith('❯') for a, b2 in zip(rules, rules[1:]) if 1 <= b2 - a - 1 <= 30)
+            if ready and (not typed_at or time.time() - typed_at > 10):
+                wp.write('ok')
+                time.sleep(0.3)
+                wp.write('\r')
+                typed_at = acted = time.time()
+        if gw.first:
+            res.update(ua=gw.first['ua'], xapp=gw.first['xapp'])
+            res['ok'] = bool(UA_RE.match(res['ua']))
+            res.pop('error', None)
+            if not res['ok']:
+                res['error'] = '请求头不是 claude-cli/<版本> (external, cli)'
+        elif not res.get('error'):
+            res['error'] = '规定时间内没有抓到请求'
+    except Exception as e:
+        res['error'] = '自检失败：' + str(e)
+    finally:
+        if wp is not None:
+            try:
+                subprocess.run(['taskkill', '/T', '/F', '/PID', str(wp.pid)], capture_output=True)
+                wp.close(force=True)
+            except Exception:
+                pass
+        gw.close()
+        res['ms'] = int((time.time() - t0) * 1000)
+        ua_cleanup(sid)
+    return res
+
+
 def title_cli_run(prompt, limit=75.0):
     """和请求头自检同样的方式起一个隐藏的交互式 CLI，粘贴提示、回车，等记录里出现回复，然后结束它并删掉这次的记录。"""
+    if IS_WIN:
+        return ''
     import fcntl
     import select
     import termios
