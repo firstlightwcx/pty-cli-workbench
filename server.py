@@ -78,7 +78,8 @@ RUNS_PATH = os.path.join(RUN_DIR, 'usage-runs.jsonl')  # 第十四轮 I：工作
 KEYS = {}  # ptyd 会话 key（＝启动代次）→ Runner；/clear 换 sid 不影响 key
 HOOKS_DIR = os.path.join(RUN_DIR, 'hooks')  # hook.py 发出事件前把最后一次事件写在这里：<代次>.json
 MARKS_PATH = os.path.join(RUN_DIR, f'marks-{PORT}.json')
-MARKS = {'done_at': {}, 'interrupted': {}}  # done_at：一轮结束的时间（未读）；interrupted：上次回复被非正常结束
+MARKS = {'done_at': {}, 'interrupted': {}, 'seen_at': {}}  # done_at：一轮结束的时间（未读）；interrupted：上次回复被非正常结束
+# seen_at（11-29）：看过的时间，原来只存在各浏览器 localStorage，换设备（手机远程）不同步；'*' 是基准（启用时之前结束的都算看过）
 SHUTTING = [False]
 
 
@@ -1026,7 +1027,8 @@ def projects_payload():
                                        'pinned': pinned.index(x['sid']) + 1 if x['sid'] in pinned else 0,
                                        'wt': x.get('wt') or WT_SESS.get(x['sid']),
                                        # 第十三轮 E：一轮结束时间（未读）、上次回复被中断（可继续）
-                                       'done_at': MARKS['done_at'].get(x['sid'], 0), 'resumable': x['sid'] in MARKS['interrupted']},
+                                       'done_at': MARKS['done_at'].get(x['sid'], 0), 'resumable': x['sid'] in MARKS['interrupted'],
+                                       'seen_at': seen_of(x['sid'])},  # 11-29：看过的时间（后台记，各设备同步）
                                       **runner_flags(x['sid']))
                                  for x in keep]})
     res.sort(key=lambda p: -p['mtime'])
@@ -1042,6 +1044,14 @@ SPIN_RE = re.compile(r'^\s*[✻✳✶✽✢·*✺✹✸✷]\s{1,2}(\S.*….*|(?:
 # 只认 CLI 转圈字符，正文里的“- 第二项……”不算。11-12：网关迟迟不回内容时 CLI 状态行变成“✻ Waiting for API response · will retry in …”，
 # 没有省略号，原来认不出，45 秒后误判空闲、界面显示“已完成”；这几句等待/重试提示也算在忙
 EFFORT_RE = re.compile(r'\b(low|medium|high|xhigh|max)\s*·\s*/effort')
+SPIN_TAIL_RE = re.compile(r'^(.*?…\s*\([^()]*\))\s*\S.*$')
+
+
+def clean_spin(t):
+    """11-26：CLI 局部重绘时状态行后半截可能残留之前屏幕上的字（如“(25s · ↓ 1.6k tokens · thinking) 397 try:”），
+    括号闭合后的内容一律丢掉；没有括号的状态行原样返回。"""
+    m = SPIN_TAIL_RE.match(t)
+    return m.group(1) if m else t
 HINT_WORDS = ('Enter to confirm', 'Esc to cancel', 'to select', 'to navigate', 'Esc to', 'Enter to')
 # 11-25 选择题连点：终端弹窗点完一项后 CLI 要过一会儿才翻页，期间同一个弹窗会再报给界面、出现在鼠标下面；
 # 授权卡交了之后 CLI 也要过一会儿才收起终端里的同一个提问。这段时间内不报这些旧画面。
@@ -1237,15 +1247,19 @@ def load_marks():
             d = json.load(f)
         MARKS['done_at'] = dict(d.get('done_at') or {})
         MARKS['interrupted'] = dict(d.get('interrupted') or {})
+        MARKS['seen_at'] = {k: float(v) for k, v in (d.get('seen_at') or {}).items() if isinstance(v, (int, float))}
     except Exception:
         pass
+    if '*' not in MARKS['seen_at']:
+        MARKS['seen_at']['*'] = time.time()  # 第一次启用：之前结束的都算看过（和界面原来的本地基准一致）
 
 
 def save_marks():
     try:
-        da = MARKS['done_at']
-        for k in sorted(da, key=da.get)[:-500]:
-            da.pop(k, None)
+        for key in ('done_at', 'seen_at'):
+            da = MARKS[key]
+            for k in sorted((k for k in da if k != '*'), key=da.get)[:-500]:
+                da.pop(k, None)
         tmp = MARKS_PATH + '.tmp'
         with open(tmp, 'w', encoding='utf-8') as f:
             json.dump(MARKS, f, ensure_ascii=False)
@@ -1265,6 +1279,35 @@ def mark_done(sid, t=None):
         MARKS['done_at'][sid] = t
         save_marks()
     BUS.emit({'type': 'marks', 'sid': sid, 'done_at': t})
+
+
+def mark_seen(sid, t=None):
+    """11-29：看过某个对话（界面打开、或正看着时这一轮结束）。只往后推；广播给所有打开的页面（电脑、手机远程）。"""
+    if not sid or sid == '*':
+        return False
+    t = min(float(t or time.time()), time.time() + 5)
+    with G:
+        if MARKS['seen_at'].get(sid, 0) >= t:
+            return False
+        MARKS['seen_at'][sid] = t
+        save_marks()
+    BUS.emit({'type': 'marks', 'sid': sid, 'seen_at': t})
+    return True
+
+
+def seen_of(sid):
+    return MARKS['seen_at'].get(sid) or MARKS['seen_at'].get('*', 0)
+
+
+def api_mark_seen(b):
+    """{sid, t?} 记一个；{marks: {sid: t}}（界面第一次同步时把本机 localStorage 里的已读记录一次传上来）。"""
+    marks = b.get('marks') if isinstance(b.get('marks'), dict) else {b.get('sid') or '': b.get('t')}
+    n = 0
+    for sid, t in list(marks.items())[:2000]:
+        sid = resolve_sid(str(sid or ''))
+        if re.fullmatch(r'[0-9a-fA-F-]{36}', sid or '') and (t is None or isinstance(t, (int, float))):
+            n += bool(mark_seen(sid, t))
+    return {'ok': True, 'n': n}
 
 
 def mark_interrupted(sid, why):
@@ -1895,7 +1938,7 @@ class Runner:
             for k in range(max(0, a - 4), a):
                 m = SPIN_RE.match(lines[k])
                 if m:
-                    spinner = m.group(1).strip()
+                    spinner = clean_spin(m.group(1).strip())
             if not spinner:
                 # 状态行下面可能挂着待办清单、提示、排队的消息、重试提示，离输入框远：往上找顶格的状态行，碰到正文块就停
                 for k in range(a - 1, max(-1, a - 40), -1):
@@ -1903,7 +1946,7 @@ class Runner:
                     if not l.startswith(' '):
                         m = SPIN_RE.match(l)
                         if m:
-                            spinner = m.group(1).strip()
+                            spinner = clean_spin(m.group(1).strip())
                             break
                     if l.strip() and not l.startswith((' ', '❯')):
                         break
@@ -5526,12 +5569,17 @@ USAGE = US.Usage(PROJECTS_DIR, cache_path=os.path.join(RUN_DIR, 'usage-cache.jso
                  titles=usage_titles, label=model_label, live_keys=lambda: list(KEYS), log=log)
 
 
+def claude_scope(b):
+    """11-26：Claude 用量口径。'all' 终端、VS Code 里跑的也算（界面默认传这个）；不传或 'wb' 只算工作台（原口径，老调用方不变）。"""
+    return 'all' if (b or {}).get('claudeScope') == 'all' else 'wb'
+
+
 def api_usage(b):
-    return USAGE.query(str(b.get('range') or 'today'))
+    return USAGE.query(str(b.get('range') or 'today'), scope=claude_scope(b))
 
 
 def api_usage_summary(b):
-    return USAGE.summary()
+    return USAGE.summary(scope=claude_scope(b))
 
 
 APP_VERSION = '1.0'
@@ -5996,7 +6044,8 @@ API.update({'persona': PS.api_persona, 'claude-md': PS.api_claude_md, 'cmd-list'
 API.update({'turn-changes': CK.api_turn_changes, 'turn-diff': CK.api_turn_diff, 'rewind-preview': CK.api_rewind_preview,
             'rewind-apply': CK.api_rewind_apply, 'rewind-undo': CK.api_rewind_undo,
             'context-detail': CX.api_context_detail, 'memory-files': CX.api_memory_files, 'file-save': CX.api_file_save,
-            'open-apps': CX.api_open_apps, 'open-with': CX.api_open_with, 'mark-unread': CX.api_mark_unread})
+            'open-apps': CX.api_open_apps, 'open-with': CX.api_open_with, 'mark-unread': CX.api_mark_unread,
+            'mark-seen': api_mark_seen})
 import webpick; webpick.setup(PORT, STATIC_DIR, log); API.update({'wp-pick': webpick.api_wp_pick})  # 第十五轮 G：网页预览点选元素（只转发本机回环地址，见 webpick.py）
 import remote as RM; RM.setup(globals())  # 第十六轮 R：Tailscale 远程访问（鉴权、配对、设备、开关、防休眠），见 remote.py
 import providers as PV; PV.setup(globals())  # 第十六轮 P：Codex、Antigravity 对话（providers.py、prov_codex.py、prov_acp.py），接管这两家对话的接口，Claude 不变
