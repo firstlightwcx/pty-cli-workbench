@@ -562,8 +562,8 @@ const ukey = () => `${st.range}|${st.prov}|${st.rollup ? 1 : 0}`;
    顶部多一行提供方切换，位置和“全部”一样；时段和“全部”共用一个选择。“全部”仍是新页面 */
 const oldUsage = sj.RENDER.usage;  // 第十四轮 rUsage，要在文件末尾改挂 render 之前取
 const OLD_LEAD = {
-  codex: '统计本机所有 Codex 对话（含终端和其他客户端）· 订阅计费，只看 Token 不算钱',
-  agy: '统计本机所有 Antigravity 对话（含终端和其他客户端）· 费用只算 Antigravity 自己报的',
+  codex: '统计本机所有 Codex 对话（含终端和其他客户端）· 费用按 OpenAI 官方 API 价估算，实际是订阅计费',
+  agy: '统计本机所有 Antigravity 对话（含终端和其他客户端）· 费用按 Google 官方 API 价估算，实际是订阅计费',
 };
 function renderOld() {
   const b = sj.body(), g = sj.gen();
@@ -755,8 +755,11 @@ function pkCard(p) {
   }
   const tiles = [kpiTile('请求', fmtInt(k.requests), k.turns != null ? `${fmtInt(k.turns)} 轮` : ''),
     kpiTile('Token', esc(formatTokens(k.tokens)), `输出 ${esc(formatTokens(k.output))}`, fmtInt(k.tokens))];
-  if (id === 'codex') {
-    if (k.weekQuota != null && isFinite(k.weekQuota)) tiles.push(kpiTile('占周额度', `约 ${(+k.weekQuota < 10 ? (+k.weekQuota).toFixed(1).replace(/\.0$/, '') : Math.round(+k.weekQuota))}%`, ''));
+  const wq = id === 'codex' && k.weekQuota != null && isFinite(k.weekQuota) ? `约 ${(+k.weekQuota < 10 ? (+k.weekQuota).toFixed(1).replace(/\.0$/, '') : Math.round(+k.weekQuota))}%` : '';
+  if (id === 'codex' && k.cost != null && isFinite(k.cost)) {  // 11-30：Codex 也按官方 API 价估算，占周额度写在下行
+    tiles.push(kpiTile('费用', esc(usdK(k.cost)), wq ? `占周额度 ${wq}` : 'API 估算', fmtUsd(k.cost)));
+  } else if (id === 'codex') {
+    if (wq) tiles.push(kpiTile('占周额度', wq, ''));
   } else if (k.cost != null && (id !== 'agy' || isFinite(k.cost))) {
     tiles.push(kpiTile(id === 'claude' ? '估算费用' : '费用', esc(usdK(k.cost)), k.costSource === 'providerReported' ? '' : 'API 估算', fmtUsd(k.cost)));
   }
@@ -839,7 +842,6 @@ function drawUsage(d) {
   bindRank(box, d);
 }
 const usdTick = n => (n >= 1000 ? '$' + formatTokens(n) : n >= 10 ? '$' + Math.round(n) : '$' + trimNum(n));
-const NOCOST = '按订阅计费，不折算成钱';
 function modelTable(rows, ps, metric, mlab) {
   const m = new Map();
   for (const r of rows) {
@@ -859,7 +861,7 @@ function modelTable(rows, ps, metric, mlab) {
       const sh = metric === 'tokens' ? (totT ? x.tokens / totT : null) : x.priced && totC ? x.cost / totC : null;
       const bar = v(x) > 0 && peak > 0 ? `<div class="uu-mb"><i style="width:max(0.5rem, ${(v(x) / peak * 100).toFixed(2)}%);background:${pcolor(x.provider)}"></i></div>` : '';
       return `<tr data-p="${esc(x.provider)}"><td class="l c-i">${i + 1}</td><td class="l"><span class="uu-mn" title="${esc(x.model)}"><i class="uu-dot" style="background:${pcolor(x.provider)}"${isWb(x.provider) ? ` data-uutip="${esc(plabel(x.provider))} · ${WB}"` : ''}></i>${esc(mlab(x.provider, x.model))}</span>${bar}</td>` +
-        `<td>${x.priced ? esc(fmtUsd(x.cost)) : `<span class="uu-na" tabindex="0" data-uutip="${esc(x.provider === 'codex' ? NOCOST : '未定价')}">${x.provider === 'codex' ? '—' : '未定价'}</span>`}</td>` +
+        `<td>${x.priced ? esc(fmtUsd(x.cost)) : '<span class="uu-na" tabindex="0" data-uutip="模型不在官方价表里，不估价">未定价</span>'}</td>` +
         `<td class="o1">${sh == null ? '' : esc(formatPercent(sh))}</td><td>${esc(formatTokens(x.tokens))}</td></tr>`;
     }).join('') + '</tbody></table>';
 }
@@ -897,7 +899,7 @@ function rankHtml(d) {
       const nm = r.sid ? `<button type="button" class="sj-link" data-sid="${esc(r.sid)}" title="${esc(title)}">${esc(title)}</button>` : `<span class="uu-tt" title="${esc(title)}">${esc(title)}</span>`;
       return `<div class="sr" data-p="${esc(pv)}"><span class="uu-rt"><i class="uu-dot" style="background:${pcolor(pv)}"${isWb(pv) ? ` data-uutip="${esc(plabel(pv))} · ${WB}"` : ''}></i>${nm}${r.children ? `<span class="sj-tag">含 ${fmtInt(r.children)} 个子任务</span>` : ''}</span>` +
         `<span class="n">${fmtInt(r.requests)} 次</span><span class="n">${esc(formatTokens(r.tokens))}</span>` +
-        `<span class="n c">${r.cost == null ? `<span class="uu-na" tabindex="0" data-uutip="${esc(pv === 'codex' ? NOCOST : '未定价')}">—</span>` : esc(fmtUsd(r.cost))}</span></div>`;
+        `<span class="n c">${r.cost == null ? '<span class="uu-na" tabindex="0" data-uutip="未定价">—</span>' : esc(fmtUsd(r.cost))}</span></div>`;
     }).join('') : '<div class="uu-empty sm">此时间范围内没有活动。</div>') + '</div>';
 }
 function bindRank(box, d) {

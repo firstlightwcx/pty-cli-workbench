@@ -114,7 +114,7 @@ class CodexAdapter(core.Adapter):
                 raise ValueError('启动 Codex 失败：' + str(e))
             holder['r'] = rpc
             try:
-                rpc.request('initialize', {'clientInfo': {'name': 'claude_workbench', 'title': 'Claude 工作台', 'version': '1.0'}}, 30)
+                rpc.request('initialize', {'clientInfo': {'name': 'claude_workbench', 'title': '风洞三叶', 'version': '1.0'}}, 30)
                 rpc.notify('initialized')
             except Exception as e:
                 rpc.reaped = 'init-failed'

@@ -1,4 +1,4 @@
-# 等所有对话空闲后结束当前后台服务（不留停止标记），由 Claude 工作台 App 的看护在 20 秒内重新拉起。
+# 等所有对话空闲后结束当前后台服务（不留停止标记），由风洞三叶 App 的看护在 20 秒内重新拉起。
 # 这样新服务归属于 App（不会被系统算在 Cursor 等其他程序名下）。
 # 用法：python3 -I restart_when_idle.py [--server-now] [--relaunch-app]
 #   --server-now    第十三轮 E：不等空闲，立即重启后台服务。CLI 在终端守护进程 ptyd 里，回复照常进行，新服务起来后接管。
@@ -17,7 +17,7 @@ W = os.path.dirname(os.path.abspath(__file__))
 PORT = int(os.environ.get('CWB_PORT', '47821'))
 LOG = open(os.path.join(W, '.run', 'restart_when_idle.log'), 'a', buffering=1)
 op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-SPIN = re.compile(r'^[✻✳✶✽✢·*✺✹✸✷]\s{1,2}\S.*…')
+SPIN = re.compile(r'^[✻✳✶✽✢·*✺✹✸✷]\s{1,2}(?:\S.*…|Waiting for API response|\S.*\s·\s(?:Retrying in|will retry in|next try in)\s)')  # 11-26：接口重试行也算忙
 
 
 def log(*a):
@@ -162,7 +162,7 @@ if '--relaunch-app' in sys.argv and ping().startswith('ok'):
     os.system("osascript -e 'tell application id \"local.claude-workbench\" to quit' >/dev/null 2>&1")
     for _ in range(20):
         time.sleep(0.5)
-        if not os.popen("pgrep -f 'Claude 工作台.app/Contents/MacOS/'").read().strip():
+        if not os.popen("pgrep -f 'Contents/MacOS/ClaudeWorkbench'").read().strip():
             break
     os.system('open -b local.claude-workbench')
     log('已重开 App')

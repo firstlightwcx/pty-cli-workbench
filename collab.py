@@ -312,7 +312,7 @@ def caller_of(tok):
 # 11-24 偏离 T3（工作台已有链路）：T3 用 Agent SDK 驱动 Claude，禁止后台原生 Agent；工作台是交互式 CLI，后台原生子代理
 # 跑完由 CLI 自己叫醒父对话、右栏“任务”页照常显示，且不额外占 MAX_RUNNERS 名额。所以同家同模型的 Claude 子代理前台、后台都用原生 Agent，
 # 只有 Codex 的后台子代理仍走 delegate_task。原句：“(Claude `Agent`, `run_in_background:false`; …) … Background agent: `delegate_task`, never a background `Agent`.”
-INSTRUCTIONS = """## Claude Workbench orchestration (cwb)
+INSTRUCTIONS = """## 风洞三叶 orchestration (cwb)
 
 Ordinary coding tasks need no cwb tools.
 
@@ -321,7 +321,7 @@ Ordinary coding tasks need no cwb tools.
 - Every new delegate review or re-check is a new `delegate_task` (brief, findings, objections). Fix small review findings yourself; start no delegate for them. When told to proceed without a delegate, or to run fewer, `task_cancel` the extras. Start no replacement.
 - Follow a running delegate's `next`. Don't poll it (`task_status`, `sleep`, watchers, Monitor, ScheduleWakeup). Stop a delegate run you replace or no longer need with `task_cancel`.
 - As a subagent or child, do the work yourself. Start no subagents unless your task says to.
-- A refused delegation (quota nearly used up, too many running or recent tasks, collaboration turned off in Claude Workbench): tell the user the reason as given. Never switch providers to get around it.
+- A refused delegation (quota nearly used up, too many running or recent tasks, collaboration turned off in 风洞三叶): tell the user the reason as given. Never switch providers to get around it.
 - cwb tools may load late. Try the name once before you call it absent."""
 CLAUDE_TOOLSEARCH = ('\n- Claude Code defers MCP tools behind ToolSearch. Load them with ToolSearch '
                      '`select:mcp__cwb__orchestrator_capabilities,mcp__cwb__delegate_task,mcp__cwb__task_status,mcp__cwb__task_cancel` '
@@ -489,7 +489,7 @@ def notify(t):
         text = f'{who} 子任务失败：{t["title"]}'
     else:
         return
-    emit({'type': 'notify', 'sid': t['child'] if st == 'waiting' else t['parent'], 'title': 'Claude 工作台', 'text': text})
+    emit({'type': 'notify', 'sid': t['child'] if st == 'waiting' else t['parent'], 'title': '风洞三叶', 'text': text})
 
 
 STATE_ZH = {'queued': '排队中', 'starting': '排队中', 'running': '运行中', 'waiting': '需要批准', 'completed': '已完成',
@@ -1236,7 +1236,7 @@ def wake_detail(ts):
         st = t['status']
         label = f'Delegated task {t["id"]} ({t["title"]}) in child thread {t["child"]} [{st}]'
         if t.get('reason') == 'timeout':
-            label += ' (stopped by Claude Workbench: time limit reached)'
+            label += ' (stopped by 风洞三叶: time limit reached)'
         if t.get('summary'):
             detail = f'{label}:\n{t["summary"]}'
             n = len(detail.encode('utf-8'))
@@ -1505,7 +1505,7 @@ def rpc(sid, m):
         v = params.get('protocolVersion')
         return {'jsonrpc': '2.0', 'id': mid, 'result': {
             'protocolVersion': v if v in PROTO_VERSIONS else PROTO_VERSIONS[1], 'capabilities': {'tools': {'listChanged': False}},
-            'serverInfo': {'name': SERVER, 'title': 'Claude 工作台协作', 'version': '1.0'}}}
+            'serverInfo': {'name': SERVER, 'title': '风洞三叶协作', 'version': '1.0'}}}
     if meth == 'ping':
         return {'jsonrpc': '2.0', 'id': mid, 'result': {}}
     if meth == 'tools/list':

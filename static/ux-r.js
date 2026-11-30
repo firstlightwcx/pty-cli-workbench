@@ -166,7 +166,7 @@ function note(n) {
   if (!box) { box = document.createElement('div'); box.id = 'rrNotes'; document.body.appendChild(box); }
   const el = document.createElement('div');
   el.className = 'rr-note'; el.setAttribute('role', 'status');
-  el.innerHTML = `<div class="rr-note-t"><b>${esc(n.title || 'Claude 工作台')}</b><span>${esc(n.body)}</span></div><button type="button" class="rr-note-x" aria-label="关闭">×</button>`;
+  el.innerHTML = `<div class="rr-note-t"><b>${esc(n.title || '风洞三叶')}</b><span>${esc(n.body)}</span></div><button type="button" class="rr-note-x" aria-label="关闭">×</button>`;
   el.onclick = e => {
     el.remove();
     if (e.target.closest('.rr-note-x')) return;

@@ -7,7 +7,7 @@
     A. 真后端：设置“额度与速度”页名、三块、顶部筛选；额度卡和 quota 返回一致（剩余％、匀速刻度、灰卡原因）；速度表的“—”和“约”；
        子任务勾选跟 hasTasks 走；侧栏没有额度小条（11-23 去掉）；切提供方后记住选择。
     B. 页面里替换 CWB.api 返回固定数据（不依赖后端状态）：灰卡、x 分钟前、可能已过时、代理提示、套餐、积分、重置券（只显示）、
-       用完提示、节奏图标、悬停原因、折线和指标切换、最近 20 轮打开对话、指标卡（Codex 不显示钱、占周额度）、总览、明细、
+       用完提示、节奏图标、悬停原因、折线和指标切换、最近 20 轮打开对话、指标卡（11-30 起 Codex 按官方价估算、占周额度写在下行）、总览、明细、
        对话排行和子任务勾选、扫描进度和 2 秒轮询、quota 事件、Claude 老额度卡（没有 5 小时、条宽＝剩余）、关掉设置后不再轮询。
     C. 手机宽度（390px，含远程页面的样式）不出横向滚动。  D. 深浅两套主题下文字对比度。  最后看页面有没有脚本错误。
 用法：
@@ -89,14 +89,15 @@ window.__uuUsage = b => {
   const ub = [], kp = {};
   pids.forEach((pid, pi) => {
     const k = kp[pid] = {requests: 0, turns: 0, sessions: 3 + pi, uncachedInput: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0, tokens: 0,
-      cost: pid === 'codex' ? null : pid === 'agy' ? null : 0, costSource: pid === 'claude' ? 'modelPriced' : 'unpriced', cacheHit: 0.8,
+      cost: pid === 'agy' ? null : 0, costSource: pid === 'agy' ? 'unpriced' : 'modelPriced', cacheHit: 0.8,  // 11-30：Codex 按官方价；agy 的 gemini-3-pro 不在价表里
       saved: pid === 'claude' ? 1.5 : null, weekQuota: pid === 'codex' ? 12.4 : null};
     keys.forEach((kk, i) => MD[pid].forEach(([m], j) => {
-      const bs = 1000 * (pi + 1) * (j + 1) * (i % 3 + 1), unc = bs, ca = bs * 4, cw = bs >> 1, out = bs >> 2, cost = pid === 'claude' ? (unc * 5 + out * 25) / 1e6 : 0;
+      const bs = 1000 * (pi + 1) * (j + 1) * (i % 3 + 1), unc = bs, ca = bs * 4, cw = bs >> 1, out = bs >> 2;
+      const cost = pid === 'claude' ? (unc * 5 + out * 25) / 1e6 : pid === 'codex' ? (unc * 1.75 + ca * 0.175 + out * 14) / 1e6 : 0;
       ub.push(Object.assign({provider: pid, model: m, totals: {uncachedInputTokens: unc, cachedInputTokens: ca, cacheCreationTokens: cw, outputTokens: out, reasoningTokens: 0},
-        costUsd: cost, cacheSavingsUsd: 0, costSource: pid === 'claude' ? 'modelPriced' : 'unpriced', records: 2, unpricedRecords: pid === 'claude' ? 0 : 2, sessions: 1}, kk));
+        costUsd: cost, cacheSavingsUsd: 0, costSource: pid === 'agy' ? 'unpriced' : 'modelPriced', records: 2, unpricedRecords: pid === 'agy' ? 2 : 0, sessions: 1}, kk));
       k.requests += 2; k.turns += 1; k.uncachedInput += unc; k.cachedInput += ca; k.cacheWrite += cw; k.output += out; k.tokens += unc + ca + cw + out;
-      if (pid === 'claude') k.cost += cost;
+      if (pid !== 'agy') k.cost += cost;
     }));
   });
   const scanning = S.scan > 0;
@@ -130,7 +131,7 @@ window.__uuUsage = b => {
   const ranking = [];
   for (let i = 0; i < 12; i++) {
     const pid = pids[i % pids.length];
-    const r = {key: 'k' + i, provider: pid, title: '排行对话 ' + (i + 1), requests: 100 - i * 6, tokens: 9e6 - i * 6e5, cost: pid === 'claude' ? 12.5 - i * 0.8 : null};
+    const r = {key: 'k' + i, provider: pid, title: '排行对话 ' + (i + 1), requests: 100 - i * 6, tokens: 9e6 - i * 6e5, cost: pid === 'agy' ? null : 12.5 - i * 0.8};
     if (!(i % 2)) r.sid = 'stub-rank-' + i;
     if (roll && i === 0) r.children = 3;
     ranking.push(r);
@@ -138,10 +139,10 @@ window.__uuUsage = b => {
   return {scanning: false, updated: now, range, unit, kpi: {requests: 0, tokens: 0}, buckets: [], models: [], sessions: [], recent: [],
     providers, usageBuckets: ub, speed: {providers: sp, series: {unit, points: pts}, recent}, ranking, hasTasks: !!S.hasTasks};
 };
-/* 11-23：Codex、agy 的老样式页取 usage {legacy}，字段同 usage.py query()（Codex 不算钱、有占周额度；agy 有提供方报的费用） */
+/* 11-23：Codex、agy 的老样式页取 usage {legacy}，字段同 usage.py query()（11-30 起两家都按官方 API 价估算，Codex 另有占周额度） */
 window.__uuLegacy = b => {
   const now = Date.now(), range = b.range || 'today', p = b.legacy, day0 = new Date(); day0.setHours(0, 0, 0, 0);
-  const n = range === 'today' ? 24 : range === '7d' ? 7 : 30, cost = p === 'codex' ? null : 0.03;
+  const n = range === 'today' ? 24 : range === '7d' ? 7 : 30, cost = p === 'codex' ? 0.05 : 0.03;
   const ms = p === 'codex' ? [['gpt-5.2-codex', 'GPT-5.2 Codex'], ['gpt-5.2', 'GPT-5.2']] : [['gemini-3.8-flash', 'Gemini 3.8 Flash'], ['claude-opus-5-5', 'Opus 5.5']];
   const buckets = [];
   for (let i = 0; i < n; i++) {
@@ -290,8 +291,10 @@ for (const p of ps) {
 return {n: ps.length, nNa, nApprox, bad: out, hasTasks: !!d.hasTasks, roll: !!document.querySelector('.uu-roll input'),
   pk: [...document.querySelectorAll('.uu-pk')].map(x => x.dataset.p), provs: (d.providers || []).filter(p => want(p.id)).map(p => p.id),
   codexMoney: [...document.querySelectorAll('.uu-pk[data-p=codex] .uu-k .k')].some(k => /费用/.test(k.textContent)),
+  codexCost: (() => { const p = (d.providers || []).find(x => x.id === 'codex'); return !!(p && p.kpi && p.kpi.cost != null); })(),
   codexWq: (() => { const p = (d.providers || []).find(x => x.id === 'codex'); return p && p.kpi && p.kpi.weekQuota != null; })(),
-  codexWqShown: [...document.querySelectorAll('.uu-pk[data-p=codex] .uu-k .k')].some(k => k.textContent === '占周额度')};
+  codexWqShown: [...document.querySelectorAll('.uu-pk[data-p=codex] .uu-k')].some(k => k.querySelector('.k').textContent === '占周额度' ||
+    /^占周额度 /.test((k.querySelector('.d') || {}).textContent || ''))};
 '''
 
 LUM_JS = r'''
@@ -360,15 +363,30 @@ def ui_checks(base_url, token, shots=None):
         check(isinstance(r, dict) and not r.get('bad'), f'速度表：null 显示“—”且悬停原因来自 why，估算值加“约”（{r.get("n")} 家，— {r.get("nNa")} 格，约 {r.get("nApprox")} 格，{r.get("bad")}）')
         check(r.get('roll') == r.get('hasTasks'), f'“子任务算到父对话头上”跟 hasTasks 走（hasTasks={r.get("hasTasks")}）')
         check(r.get('pk') == r.get('provs'), f'用量指标卡按提供方分栏（{r.get("pk")}）')
-        check(not r.get('codexMoney') and (r.get('codexWqShown') == bool(r.get('codexWq'))), 'Codex 指标卡不显示钱；占周额度有数才显示')
+        check(r.get('codexMoney') == r.get('codexCost') and (r.get('codexWqShown') == bool(r.get('codexWq'))),
+              f'Codex 指标卡：有官方价估算就显示费用（{r.get("codexCost")}）；占周额度有数才显示')
         r = ev(SCOPE_CMP_JS)
         check(r.get('cards') == r.get('wb') and r.get('rows') == r.get('wbRows') and (not r.get('hasScope') or r.get('claude') == 'workbench')
               and all(t == '只算工作台' for t in r.get('txt') or []),
               f'scope 为 workbench 的提供方（Claude）在指标卡和速度表注明“只算工作台”，其他家不注明（{r}）')
         r = ev("""const me = document.getElementById('hMe');
           return {strip: !!document.getElementById('uuStrip'), use: (document.getElementById('hUse') || {}).textContent || '', mood: !!document.getElementById('hMood'),
-            kids: me ? me.querySelector('.h-me-t').children.length : -1};""")
+            kids: me ? me.querySelector('.h-me-t').children.length : -1, title: me ? me.title : ''};""")
         check(not r.get('strip') and r.get('mood') and r.get('kids') == 2, f'侧栏账号行恢复上线前：没有额度小条，只有心情和今天的请求、费用（{r}）')
+        # 11-30：侧栏的次数和金额是三家合计，和 usage-summary 一致；悬停分家列出
+        ev("window.__uuSm = null; CWB.api('usage-summary', {}).then(d => { window.__uuSm = d; }); return 1;")
+        wait('window.__uuSm', 10)
+        sm = ev("return window.__uuSm;") or {}
+        tt = sm.get('today') or {}
+        want_use = f"今天 {tt.get('requests')} 次请求 · ${(tt.get('cost') or 0):.2f}"
+        # 侧栏每分钟刷新一次，页面刚打开时 Codex、agy 可能还在首扫：切回前台触发它马上重取，再等到和接口一致
+        ev("document.dispatchEvent(new Event('visibilitychange')); return 1;")
+        wait('(document.getElementById("hUse") || {}).textContent === ' + json.dumps(want_use), 10)
+        r = ev("""const me = document.getElementById('hMe'); return {use: document.getElementById('hUse').textContent, title: me.title};""")
+        tl = (r.get('title') or '').split('\n')
+        check(r.get('use') == want_use and tt.get('requests') == sum(p['requests'] for p in sm.get('providers') or [])
+              and [x.split(' ')[0] for x in tl[1:4]] == ['Claude', 'Codex', 'Antigravity'] and '官方 API 价估算' in tl[-1],
+              f'侧栏“今天 N 次请求 · $X”是三家合计（{r.get("use")}，应为 {want_use}），悬停分家：{tl}')
         shot('a-real.png')
         # 切提供方：只剩这一家，选择记住
         ev("document.querySelector('.uu-top [data-k=uprov] [data-v=codex]').click(); return 1;")
@@ -378,8 +396,9 @@ def ui_checks(base_url, token, shots=None):
         wait('window.__uuL', 25)
         r = ev("""return {cards: [...document.querySelectorAll('.sj-body .sj-qcard')].map(c => c.dataset.p), ls: localStorage.getItem('cwb.uu.prov'), newSecs: document.querySelectorAll('.uu-sec').length,
           req: (document.querySelector('.sj-kpi .v') || {}).textContent || null, want: window.__uuL.kpi.requests, none: !!document.querySelector('.sj-ubody .sj-none'),
-          ks: [...document.querySelectorAll('.sj-kpi .k')].map(x => x.textContent)};""")
-        okreq = r.get('none') if r.get('want') == 0 else (r.get('req') == f"{r.get('want'):,}" and '占周额度' in (r.get('ks') or []))
+          ks: [...document.querySelectorAll('.sj-kpi .k')].map(x => x.textContent), cost: window.__uuL.kpi.cost};""")
+        okreq = r.get('none') if r.get('want') == 0 else (r.get('req') == f"{r.get('want'):,}" and
+                                                         ('估算费用' if r.get('cost') is not None else '占周额度') in (r.get('ks') or []))
         check(r.get('cards') == ['codex'] and r.get('ls') == '"codex"' and r.get('newSecs') == 0 and okreq,
               f'选 Codex：整页老样式，只显示 Codex，请求数和接口一致，并记住（{r}）')
         shot('a-real-codex-old.png')
@@ -459,13 +478,16 @@ def ui_checks(base_url, token, shots=None):
         check(r.get('vis') and r.get('n') == 2 and r.get('hl'), f'折线悬停：竖线和各家的值（{r}）')
         # 用量：指标卡
         r = ev("""const k = id => [...document.querySelectorAll(`.uu-pk[data-p=${id}] .uu-k`)].map(x => [x.querySelector('.k').textContent, x.querySelector('.v').textContent]);
-          return {claude: k('claude'), codex: k('codex'), agy: k('agy')};""")
+          return {claude: k('claude'), codex: k('codex'), agy: k('agy'),
+            codexD: [...document.querySelectorAll('.uu-pk[data-p=codex] .uu-k')].map(x => [x.querySelector('.k').textContent, x.querySelector('.v').textContent, x.querySelector('.d').textContent])};""")
         ck = dict(r.get('claude') or [])
         cx = dict(r.get('codex') or [])
         ag = dict(r.get('agy') or [])
         check(set(ck) == {'请求', 'Token', '估算费用', '缓存命中'} and ck.get('估算费用', '').startswith('$') and ck.get('缓存命中') == '80%',
               f'Claude：请求、Token、费用、缓存命中（{r.get("claude")}）')
-        check(set(cx) == {'请求', 'Token', '占周额度', '缓存命中'} and cx.get('占周额度') == '约 12%', f'Codex：不显示钱，显示 token 和“占周额度约 x%”（{r.get("codex")}）')
+        cxd = {x[0]: x[2] for x in r.get('codexD') or []}
+        check(set(cx) == {'请求', 'Token', '费用', '缓存命中'} and cx.get('费用', '').startswith('$') and cxd.get('费用') == '占周额度 约 12%',
+              f'Codex：按官方价显示估算费用，下行写“占周额度 约 x%”（{r.get("codexD")}）')
         check(set(ag) == {'请求', 'Token', '缓存命中'}, f'Antigravity：没有费用就不显示（{r.get("agy")}）')
         r = ev(SCOPE_CMP_JS)
         r2 = ev("""return {share: [...document.querySelectorAll('.uu-ovl .uu-slg li')].filter(li => li.querySelector('.uu-scope')).map(li => li.querySelector('.l').textContent),
@@ -478,20 +500,23 @@ def ui_checks(base_url, token, shots=None):
             seg: document.querySelectorAll('.uu-ovl .uu-sbarw i').length, paths: document.querySelectorAll('.uu-uch path[data-s]').length,
             title: document.querySelector('.uu-ovr .uu-ch h4').textContent, tot: [...document.querySelectorAll('.uu-tot dt')].map(x => x.textContent),
             types: [...document.querySelectorAll('.uu-ubody > .uu-share .uu-slg .l')].map(x => x.textContent),
-            mrows: document.querySelectorAll('.uu-mt tbody tr').length, codexCost: (document.querySelector('.uu-mt tr[data-p=codex] .uu-na') || {}).textContent};""")
+            mrows: document.querySelectorAll('.uu-mt tbody tr').length, codexNa: !!document.querySelector('.uu-mt tr[data-p=codex] .uu-na'),
+            agyCost: (document.querySelector('.uu-mt tr[data-p=agy] .uu-na') || {}).textContent};""")
         check(r.get('big') == r.get('want') and r.get('bigs') == '12 个会话', f'总量大数字和会话数（{r.get("big")}，{r.get("bigs")}）')
         h0 = ev("return new Date().getHours() === 0;") is True  # 零点刚过：“今天”只有第 0 个小时一个点，按设计不画线
         check(r.get('seg') == 3 and r.get('paths') == (0 if h0 else 3) and r.get('title') == '每小时处理的 token', f'提供方占比条、按提供方分层的图（{r.get("seg")} 段，{r.get("paths")} 条）')
         check(r.get('tot') == ['处理的 token', '缓存的输入', '未缓存的输入', '输出', '缓存节省'] and r.get('types') == ['输入', '缓存读取', '缓存写入', '输出'],
               f'总计和按类型统计的 token（{r.get("tot")}）')
-        check(r.get('mrows') == 5 and r.get('codexCost') == '—', f'明细按模型：5 个模型，Codex 不显示钱（{r.get("mrows")}）')
+        check(r.get('mrows') == 5 and not r.get('codexNa') and r.get('agyCost') == '未定价',
+              f'明细按模型：5 个模型，Codex 有估算金额，不在价表里的模型写“未定价”（{r.get("mrows")}，{r.get("agyCost")}）')
         ev("document.querySelector('[data-k=ubrk] [data-v=time]').click(); return 1;")
         r = ev("return {h: [...document.querySelectorAll('.uu-tt thead th')].map(x => x.textContent), n: document.querySelectorAll('.uu-tt tbody tr').length};")
         check(r.get('h', [])[:1] == ['小时'] and 'Codex' in r.get('h', []) and r.get('n', 0) >= 1, f'明细按时间（{r.get("h")}，{r.get("n")} 行）')
         ev("document.querySelector('[data-k=umetric] [data-v=cost]').click(); return 1;")
         r = ev("return {title: document.querySelector('.uu-ovr .uu-ch h4').textContent, big: document.querySelector('.uu-big').textContent, bigs: document.querySelector('.uu-bigs').textContent, paths: [...document.querySelectorAll('.uu-uch path[data-s]')].map(p => p.dataset.s)};")
-        check(r.get('title') == '每小时费用' and r.get('big', '').startswith('$') and 'API 估算' in r.get('bigs', '') and r.get('paths') == ([] if h0 else ['claude']),
-              f'图表切到费用：只画有费用的提供方（{r}）')
+        check(r.get('title') == '每小时费用' and r.get('big', '').startswith('$') and 'API 估算' in r.get('bigs', '') and
+              sorted(r.get('paths') or []) == ([] if h0 else ['claude', 'codex']),
+              f'图表切到费用：只画有费用的提供方（11-30 起 Codex 按官方价有费用；agy 的模型不在价表里不画）（{r}）')
         ev("document.querySelector('[data-k=umetric] [data-v=tokens]').click(); document.querySelector('[data-k=ubrk] [data-v=model]').click(); return 1;")
         # 对话排行和子任务勾选
         r = ev("return {n: document.querySelectorAll('.uu-rank .sr').length, roll: !!document.querySelector('.uu-roll input'), link: document.querySelectorAll('.uu-rank .sj-link[data-sid]').length, tag: document.querySelectorAll('.uu-rank .sj-tag').length};")
@@ -530,8 +555,9 @@ def ui_checks(base_url, token, shots=None):
         wait("document.querySelector('.uu-top-old') && document.querySelector('.uu-qbody-old .uu-qold[data-p=codex]') && document.querySelector('.sj-ubody .sj-kpis')", 5)
         r = ev(OLD_PAGE_JS)
         calls = r.get('calls') or []
-        check(r.get('newSecs') == 0 and r.get('h2') == '额度与速度' and r.get('lead', '').startswith('统计本机所有 Codex 对话') and r.get('prov') == 'Codex' and r.get('cards') == ['codex'],
-              f'只看 Codex：整页是老样式，没有速度块和新样式用量块，说明文字写明含终端、不算钱（{r.get("lead")}）')
+        check(r.get('newSecs') == 0 and r.get('h2') == '额度与速度' and r.get('lead', '').startswith('统计本机所有 Codex 对话') and 'OpenAI 官方 API 价估算' in r.get('lead', '')
+              and r.get('prov') == 'Codex' and r.get('cards') == ['codex'],
+              f'只看 Codex：整页是老样式，没有速度块和新样式用量块，说明文字写明含终端、按 OpenAI 官方价估算（{r.get("lead")}）')
         q0 = (r.get('qrows') or [[None] * 5])[0]
         check(r.get('qstale') and r.get('qupd') == '22 分钟前的数据' and r.get('plan') == 'Pro' and r.get('qerr') == '这次没读到 Codex 额度' and len(r.get('qrows') or []) == 1
               and q0[1] == '剩余 28%' and q0[2] == '28%' and '后重置' in q0[3] and '余裕 8' in q0[3],
@@ -539,18 +565,19 @@ def ui_checks(base_url, token, shots=None):
         check('账号额度，和实际用量可能不符' in r.get('foot', '') and '积分余额 120' in r.get('foot', '') and '已存有 2 个重置额度' in r.get('foot', ''),
               f'Codex 老额度卡底部：代理提示、积分、重置额度（{r.get("foot")}）')
         kp = {x[0]: x for x in r.get('kpis') or []}
-        check([x[0] for x in r.get('kpis') or []] == ['请求', 'Token', '占周额度', '缓存命中', '输出速度'] and kp['占周额度'][1] == '约 12%' and kp['占周额度'][2] == '订阅计费，不算钱'
+        check([x[0] for x in r.get('kpis') or []] == ['请求', 'Token', '估算费用', '缓存命中', '输出速度'] and kp['估算费用'][1] == '$0.05' and kp['估算费用'][2] == '占周额度 约 12%'
               and kp['缓存命中'][2].startswith('缓存读 ') and kp['输出速度'][2] == '中位数 · 估算',
-              f'Codex 指标卡：“估算费用”换成“占周额度”，缓存命中不折算钱，速度标估算（{r.get("kpis")}）')
-        check(r.get('metric') == ['Token', '请求'] and r.get('bars') == 30 and r.get('top4') == ['GPT-5.2 Codex', 'GPT-5.2'] and r.get('rec') == 5,
-              f'Codex 图表没有“费用”，30 天 30 根柱子，模型 Top 4、最近请求照老页面（{r.get("metric")}，{r.get("bars")}）')
+              f'Codex 指标卡：估算费用按官方价，下行写占周额度，速度标估算（{r.get("kpis")}）')
+        check(r.get('metric') == ['Token', '费用', '请求'] and r.get('bars') == 30 and r.get('top4') == ['GPT-5.2 Codex', 'GPT-5.2'] and r.get('rec') == 5,
+              f'Codex 图表有“费用”（官方价估算），30 天 30 根柱子，模型 Top 4、最近请求照老页面（{r.get("metric")}，{r.get("bars")}）')
         check(r.get('hnote', '').startswith('只统计 ') and r.get('hnote', '').endswith(' 以后') and r.get('na', 0) > 300,
               f'活跃度注明只统计近 30 天，之前的格子标成不在范围（{r.get("hnote")}，{r.get("na")} 格）')
-        check(r.get('links') == 1 and r.get('plain') == 2 and r.get('scost') == ['—', '—', '—'], f'用量最多的对话：工作台里的能点开，终端的只显示名字，不显示钱（{r.get("scost")}）')
+        check(r.get('links') == 1 and r.get('plain') == 2 and r.get('scost') == ['$0.05', '$0.05', '$0.05'],
+              f'用量最多的对话：工作台里的能点开，终端的只显示名字，金额按官方价估算（{r.get("scost")}）')
         check(['quota', {'provider': 'codex', 'refresh': True}] in calls and ['usage', {'range': '30d', 'legacy': 'codex'}] in calls, f'切换后按这一家取额度和老样式用量（{calls}）')
         ev("""const b = document.querySelector('.sj-bars .sj-bar'); b.dispatchEvent(new MouseEvent('mouseover', {bubbles: true})); return 1;""")
         tipr = ev("const t = document.querySelector('#sjSet .sj-tip'); return {vis: !t.hidden, txt: t.textContent};")
-        check(tipr.get('vis') and '请求 ' in tipr.get('txt', '') and '$' not in tipr.get('txt', ''), f'柱子悬停：Codex 不显示钱（{tipr.get("txt")}）')
+        check(tipr.get('vis') and '请求 ' in tipr.get('txt', '') and '$' in tipr.get('txt', ''), f'柱子悬停：Codex 也显示估算金额（{tipr.get("txt")}）')
         # Antigravity
         ev("window.__uuCalls = []; document.querySelector('.uu-top-old [data-k=uprov] [data-v=agy]').click(); return 1;")
         wait("document.querySelector('.uu-qbody-old .uu-qold[data-p=agy]') && document.querySelector('.sj-ubody .sj-kpis')", 5)
@@ -560,14 +587,15 @@ def ui_checks(base_url, token, shots=None):
         check(r.get('cards') == ['agy'] and r.get('lead', '').startswith('统计本机所有 Antigravity 对话') and r.get('wide') and len(rows) == 5 and not r.get('qstale')
               and rows[4][1] == '剩余 0%' and 'red' in rows[4][4] and rows[3][1] == '剩余 88%' and r.get('foot') == '',
               f'Antigravity 老额度卡：5 个窗口，长名字放宽第一列，用完的标红（{[x[:2] for x in rows]}）')
-        check([x[0] for x in r.get('kpis') or []] == ['请求', 'Token', '费用', '缓存命中', '输出速度'] and kp['费用'][1] == '$0.03' and kp['费用'][2] == '今天 $0.03' and kp['输出速度'][2] == '中位数'
-              and r.get('metric') == ['Token', '费用', '请求'], f'Antigravity：有提供方报的费用就显示金额，图表有“费用”（{r.get("kpis")}）')
-        # 复核 11-23：只有部分请求报了费用时不摊“每次”；没报费用的小时悬停写“费用 —”，不写 $0.00
+        check([x[0] for x in r.get('kpis') or []] == ['请求', 'Token', '估算费用', '缓存命中', '输出速度'] and kp['估算费用'][1] == '$0.03' and kp['估算费用'][2] == '今天 $0.03'
+              and kp['输出速度'][2] == '中位数' and r.get('metric') == ['Token', '费用', '请求'] and 'Google 官方 API 价估算' in r.get('lead', ''),
+              f'Antigravity：按 Google 官方价估算显示金额，图表有“费用”（{r.get("kpis")}）')
+        # 复核 11-23（11-30 文案改“已估价”）：只有部分请求能定价时不摊“每次”；没价的小时悬停写“费用 —”，不写 $0.00
         ev("document.querySelector('.sj-ubar [data-k=range] [data-v=today]').click(); return 1;")
-        wait("document.querySelectorAll('.sj-kpi').length === 5 && /报了费用/.test(document.querySelectorAll('.sj-kpi')[2].textContent)", 5)
+        wait("document.querySelectorAll('.sj-kpi').length === 5 && /已估价/.test(document.querySelectorAll('.sj-kpi')[2].textContent)", 5)
         r = ev("""const k = document.querySelectorAll('.sj-kpi')[2], b = document.querySelectorAll('.sj-bars .sj-bar')[1];
           b.dispatchEvent(new MouseEvent('mouseover', {bubbles: true})); return {d: k.querySelector('.d').textContent, tip: document.querySelector('#sjSet .sj-tip').textContent};""")
-        check(r.get('d') == '2 次报了费用' and '费用 —' in r.get('tip', '') and '$0.00' not in r.get('tip', ''), f'Antigravity 今天：写“2 次报了费用”，没报费用的小时悬停写“费用 —”（{r}）')
+        check(r.get('d') == '2 次已估价' and '费用 —' in r.get('tip', '') and '$0.00' not in r.get('tip', ''), f'Antigravity 今天：写“2 次已估价”，没价的小时悬停写“费用 —”（{r}）')
         ev("document.querySelector('.sj-ubar [data-k=range] [data-v=\"30d\"]').click(); return 1;")
         ev("CWB.closeSettings(); CWB.openSettings('usage'); return 1;")
         wait("document.querySelector('.uu-top-old')", 5)
@@ -744,8 +772,17 @@ def api_checks(base, tok, facts):
     par = next((x for x in r1['ranking'] if x.get('sid') == facts['tasks']['parent']), None)
     check(par and par.get('children') == 1 and not any(x.get('sid') == facts['tasks']['child'] for x in r1['ranking']),
           '对话排行：勾“子任务算到父对话头上”后子对话并进父对话')
+    # 11-30：侧栏的 usage-summary 今天＝三家合计（Codex、agy 按官方 API 价估算），分家的数和“全部”页同一时刻各家 KPI 一致
     sm = _api(base, tok, 'usage-summary', {})
-    check(set(sm) == {'scanning', 'today'}, 'usage-summary 字段不变')
+    kp = {x['id']: x['kpi'] for x in _api(base, tok, 'usage', {'range': 'today'})['providers']}
+    pv = {x['id']: x for x in sm.get('providers') or []}
+    check(set(sm) == {'scanning', 'today', 'providers'} and list(pv) == ['claude', 'codex', 'agy'] and
+          all(pv[p]['requests'] == facts[p]['today_requests'] for p in pv) and
+          sm['today']['requests'] == sum(facts[p]['today_requests'] for p in ('claude', 'codex', 'agy')) and
+          abs(pv['codex']['cost'] - facts['codex']['today_cost']) < 1e-4 and abs(pv['agy']['cost'] - facts['agy']['cost']) < 1e-4 and
+          all(abs((pv[p]['cost'] or 0) - (kp[p]['cost'] or 0)) < 1e-4 for p in ('codex', 'agy')) and
+          abs(sm['today']['cost'] - sum(x['cost'] or 0 for x in pv.values())) < 1e-3,
+          f"usage-summary：今天三家合计 {sm.get('today')}，分家 {[(x['id'], x['requests'], x['cost']) for x in sm.get('providers') or []]}")
     return ok[0], fails
 
 

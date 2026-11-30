@@ -410,7 +410,10 @@ def run_all():
     # 12) 用量接口
     wait_until(lambda: not api('usage-summary').get('scanning'), 60, 0.5)
     sm = api('usage-summary')
-    check(set(sm) == {'scanning', 'today'} and set(sm['today']) == {'requests', 'tokens', 'cost'}, f'usage-summary：{sm}')
+    # 11-30：today 改成三家合计，分家的数在 providers
+    check(set(sm) == {'scanning', 'today', 'providers'} and set(sm['today']) == {'requests', 'tokens', 'cost'} and
+          [p['id'] for p in sm['providers']] == ['claude', 'codex', 'agy'] and sm['today']['requests'] == sum(p['requests'] for p in sm['providers']),
+          f'usage-summary：{sm}')
     mine = set(st_load().get('sids', []))
     for rg in ('today', '7d', '30d'):
         t0 = time.time()

@@ -383,7 +383,7 @@ def test_mask():
         m = F.mask_secrets(s)
         check(secret not in m and '••••' in m, f'打码：{m}')
     keep = ['python3 ~/.claude/hooks/token_counter.py', 'echo $MY_TOKEN', 'X_SECRET=$SECRET_FROM_ENV ./run.sh', 'Bash(npm run test:*)',
-            '/Users/demo/cwb-dev/r15/e/.venv/bin/python -I /Users/demo/cwb-dev/r15/e/hook.py idle', 'WebFetch(domain:github.com)']
+            '/Users/Apple/cwb-dev/r15/e/.venv/bin/python -I /Users/Apple/cwb-dev/r15/e/hook.py idle', 'WebFetch(domain:github.com)']
     for s in keep:
         check(F.mask_secrets(s) == s, f'不该打码的原样保留：{s}')
 

@@ -1,5 +1,5 @@
 #!/bin/bash
-# 启动或切回 Claude 工作台：
+# 启动或切回风洞三叶：
 #   start.sh            后台服务没运行就启动，然后打开原生 App（已开着就回到那个窗口）
 #   start.sh --server   只确保后台服务在运行（App 启动时调用）
 #   start.sh --ensure   看护：服务意外掉线就拉起（App 每 20 秒调一次；stop.sh 留了标记就不拉起）
@@ -23,7 +23,7 @@ if [ "$1" = "--ensure" ]; then
   if [ ! -e "$DIR/.run/stopped-$PORT" ] && ! ping; then echo "$(date '+%F %T') 服务不在了，重新启动"; start_server; fi
   exit 0
 fi
-APP_PATH="$HOME/Applications/Claude 工作台.app"
+APP_PATH="$HOME/Applications/风洞三叶.app"
 if [ -z "$1" ] && [ -x "$APP_PATH/Contents/MacOS/ClaudeWorkbench" ]; then
   ping || start_server
   open "$APP_PATH"; exit 0   # 已经开着就回到那个窗口

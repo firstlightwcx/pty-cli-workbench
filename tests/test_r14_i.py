@@ -15,8 +15,8 @@ import usage as U  # noqa: E402
 import server as S  # noqa: E402
 
 FAIL = []
-WB = '/Users/demo/claude-workbench/.venv/bin/python -I /Users/demo/claude-workbench/hook.py idle'
-TEST_HOOK = '/Users/demo/cwb-dev/r14/i/.venv/bin/python -I /Users/demo/cwb-dev/r14/i/hook.py idle'
+WB = '/Users/Apple/claude-workbench/.venv/bin/python -I /Users/Apple/claude-workbench/hook.py idle'
+TEST_HOOK = '/Users/Apple/cwb-dev/r14/i/.venv/bin/python -I /Users/Apple/cwb-dev/r14/i/hook.py idle'
 
 
 def check(cond, msg):

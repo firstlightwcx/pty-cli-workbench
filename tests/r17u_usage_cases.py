@@ -20,7 +20,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-WB_HOOK = '/Users/demo/claude-workbench/.venv/bin/python -I /Users/demo/claude-workbench/hook.py idle'
+WB_HOOK = '/Users/Apple/claude-workbench/.venv/bin/python -I /Users/Apple/claude-workbench/hook.py idle'
 
 # 对话 ID
 CA, CB, CC, CD = ('aaaaaaaa-0000-4000-8000-00000000000a', 'bbbbbbbb-0000-4000-8000-00000000000b',
@@ -230,6 +230,7 @@ def build_fixtures(home, data_dir, now=None):
     uw = cx_usage(5000, 0, 50)
     _w(os.path.join(sess, dd, f'rollout-w-{XW}.jsonl'), [
         cx(w0, 'session_meta', {'id': XW, 'model_provider': 'openai', 'originator': 'claude_workbench'}),
+        cx(w0, 'event_msg', {'type': 'thread_settings_applied', 'thread_settings': {'service_tier': 'priority'}}),  # 11-30：这条按 Fast 档定价
         cx(w0, 'event_msg', {'type': 'task_started', 'turn_id': 'tW1', 'started_at': int(w0)}),
         cx(w0, 'response_item', {'type': 'message', 'id': 'mw', 'role': 'user', 'content': []}),
         cx(w0 + 0.01, 'turn_context', {'turn_id': 'tW1', 'model': 'gpt-6-astra'}),
@@ -315,16 +316,24 @@ def build_fixtures(home, data_dir, now=None):
         {'t': 'task', 'id': 'task1', 'parent': {'conv': CA, 'provider': 'claude'}, 'child': {'conv': S1, 'provider': 'codex', 'model': 'gpt-6-astra'},
          'title': '复核', 'mode': 'review', 'origin': 'manual', 'createdAt': ms(w0) - 1000},
         {'t': 'task_status', 'id': 'task1', 'status': 'done', 'ts': ms(w0 + 7)}])
+    # 11-30 期望费用：官方价格页的单价（美元 / 百万 token）在这里独立写一份，不用 prices_p 的代码
+    # Codex gpt-6-astra 短上下文：标准 (输入 10, 输出 50, 缓存读 1.00)，Fast (20, 100, 2.00)；X 两次、F 一次是标准档，W 是 Fast 档
+    codex_cost = ((2000 * 10 + 8000 * 1.00 + 100 * 50) + (2000 * 10 + 10000 * 1.00 + 200 * 50) + (2000 * 10 + 1000 * 1.00 + 30 * 50)
+                  + (5000 * 20 + 50 * 100)) / 1e6
+    # agy gemini-3.8-flash：2026-12-31 前 (0.75, 3.75, 缓存读 0.075)，2027-01-01 起翻倍；G 的两次用 turn_end 报的 0.03，T 两次和 H 一次按官方价
+    fin, fout, fcr = (0.75, 3.75, 0.075) if datetime.fromtimestamp(base).strftime('%Y-%m-%d') < '2027-01-01' else (1.50, 7.50, 0.15)
+    agy_cost = 0.03 + ((1000 * fin + 3000 * fcr + 50 * fout) + (500 * fin + 4000 * fcr + 20 * fout) + (300 * fin + 9 * fout)) / 1e6
     return {
         'now': now, 'base': base,
         # Claude 只算工作台（第十四轮口径）：会话 A 的 m1、m2、m3 和第 1 轮里启动的子代理 k1；终端 B、分叉 C、3 天前的 D 都不算
         'claude': {'today_requests': 4, 'today_output': 100 + 50 + 30 + 11, 'week_requests': 4, 'sessions': 1,
                    'sid_wb': CA, 'sid_terminal': CB, 'sid_fork': CC, 'old_sid': CD},
         'codex': {'today_requests': 4, 'week_requests': 6, 'today_uncached': 11000, 'today_cached': 19000, 'today_output': 380,
-                  'today_tokens': 11000 + 19000 + 380, 'week_quota_today': 13.0, 'turns_today': 3,
+                  'today_tokens': 11000 + 19000 + 380, 'week_quota_today': 13.0, 'turns_today': 3, 'today_cost': codex_cost,
+                  'x_cost': (2000 * 10 + 8000 * 1.00 + 100 * 50 + 2000 * 10 + 10000 * 1.00 + 200 * 50) / 1e6,
                   'native_wb': XW, 'native_terminal': XA, 'wb_sid': S1, 'xpath': xpath, 'ypath': ypath},
         'agy': {'today_requests': 5, 'today_uncached': 2100, 'today_cached': 8700, 'today_output': 91, 'today_reasoning': 10,
-                'cost': 0.03, 'turns_today': 5, 'native_wb': GG, 'native_terminal': GT, 'native_nodb': GH, 'wb_sid': S2, 'nodb_sid': S3},
+                'cost': agy_cost, 'turns_today': 5, 'native_wb': GG, 'native_terminal': GT, 'native_nodb': GH, 'wb_sid': S2, 'nodb_sid': S3},
         'tasks': {'parent': CA, 'child': S1},
     }
 
@@ -394,15 +403,19 @@ def run(check):
         check(k['requests'] == fx['codex']['today_requests'] and k['uncachedInput'] == fx['codex']['today_uncached'] and
               k['cachedInput'] == fx['codex']['today_cached'] and k['output'] == fx['codex']['today_output'] and k['reasoning'] == 20,
               f"Codex KPI：请求 {k['requests']}、未缓存 {k['uncachedInput']}、缓存 {k['cachedInput']}、输出 {k['output']}（分叉复制的不计，工作台的 token 不从 data/conv 重复取）")
-        check(k['tokens'] == fx['codex']['today_tokens'] and _close(k['cacheHit'], 19000 / 30000, 1e-4) and k['cost'] is None and
-              k['costSource'] == 'unpriced' and k['saved'] is None, f"Codex 缓存命中＝cachedInput÷input（{k['cacheHit']}），不折算钱")
+        check(k['tokens'] == fx['codex']['today_tokens'] and _close(k['cacheHit'], 19000 / 30000, 1e-4) and
+              _close(k['cost'], fx['codex']['today_cost'], 1e-4) and k['costSource'] == 'modelPriced' and k['saved'] is None,
+              f"Codex 缓存命中＝cachedInput÷input（{k['cacheHit']}）；费用按 OpenAI 官方价 {k['cost']}（应为 {round(fx['codex']['today_cost'], 4)}，"
+              f"service_tier=priority 的那次按 Fast 档）")
         check(_close(k['weekQuota'], fx['codex']['week_quota_today'], 1e-6), f"Codex 占周额度约 {k['weekQuota']}%（23 − 时段前的 10）")
         check(k['turns'] == fx['codex']['turns_today'] and k['sessions'] == 3, f"Codex 轮数 {k['turns']}、会话 {k['sessions']}")
         k = P['agy']['kpi']
         check(k['requests'] == fx['agy']['today_requests'] and k['uncachedInput'] == 2100 and k['cachedInput'] == 8700 and
               k['output'] == 91 and k['reasoning'] == 10, f"agy KPI：请求 {k['requests']}（备份目录里的同一对话去重；没有库的工作台对话用 turn_end 补）")
-        check(_close(k['cacheHit'], 8700 / (2100 + 8700), 1e-4) and _close(k['cost'], 0.03) and k['costSource'] == 'mixed' and k['saved'] is None,
-              f"agy 缓存命中＝cache_read÷(input+cache_read)={k['cacheHit']}，费用＝会话累计按轮差 {k['cost']}（{k['costSource']}）")
+        check(_close(k['cacheHit'], 8700 / (2100 + 8700), 1e-4) and _close(k['cost'], fx['agy']['cost'], 1e-4) and k['costSource'] == 'mixed' and
+              k['saved'] is None,
+              f"agy 缓存命中＝cache_read÷(input+cache_read)={k['cacheHit']}，费用＝报了的按会话累计轮差＋其余按 Google 官方价 {k['cost']}"
+              f"（应为 {round(fx['agy']['cost'], 4)}，{k['costSource']}）")
         check(k['turns'] == fx['agy']['turns_today'], f"agy 轮数 {k['turns']}（库里的用户输入步＋没有库的工作台轮）")
         # usageBuckets
         ub = q['usageBuckets']
@@ -421,8 +434,10 @@ def run(check):
                   _close(round(sum(b['cacheSavingsUsd'] for b in cb), 4), qo['kpi']['saved'], 1e-4),
                   f'{rg}：Claude 的分桶（build() 的行）合计和 query() 的 kpi 对得上（{sum(b["records"] for b in cb)} 条）')
         srcs = {(b['provider'], b['model']): b['costSource'] for b in ub}
-        check(srcs.get(('codex', 'gpt-6-astra')) == 'unpriced' and srcs.get(('claude', 'claude-opus-5-5')) == 'modelPriced',
-              f'桶的 costSource：Codex unpriced、Claude modelPriced')
+        check(srcs.get(('codex', 'gpt-6-astra')) == 'modelPriced' and srcs.get(('claude', 'claude-opus-5-5')) == 'modelPriced',
+              f'桶的 costSource：Codex、Claude 都是 modelPriced')
+        s7 = {(b['provider'], b['model']): b['costSource'] for b in hub.query('7d', now=now)['usageBuckets']}
+        check(s7.get(('codex', 'gpt-5-codex')) == 'unpriced', '官方价格页上没有的模型（gpt-5-codex）不估价，记 unpriced')
         bk = next(b for b in ub if b['provider'] == 'codex')
         check(set(bk) == {'day', 'hourStart', 'provider', 'model', 'totals', 'costUsd', 'cacheSavingsUsd', 'costSource', 'records', 'unpricedRecords', 'sessions'}
               and set(bk['totals']) == {'uncachedInputTokens', 'cachedInputTokens', 'cacheCreationTokens', 'outputTokens', 'reasoningTokens'},
@@ -463,21 +478,25 @@ def run(check):
             check(len(l30['heat']) == 371 and len(hs) == 30 and sum(h['requests'] for h in l30['heat']) == l30['kpi']['requests'],
                   f'{p}：活跃度 371 天，只有 {l30["heatSince"]} 起的 30 天有统计，合计＝30 天请求数')
         lc, la = hub.legacy('today', 'codex', now=now), hub.legacy('today', 'agy', now=now)
-        check(lc['kpi']['cost'] is None and lc['today']['cost'] is None and _close(lc['kpi']['weekQuota'], fx['codex']['week_quota_today'], 1e-6) and
-              lc['kpi'].get('approxSpeed') is True and all(b['cost'] is None for b in lc['buckets']) and all(s['cost'] is None for s in lc['sessions'])
-              and lc['kpi']['pricedRequests'] == 0,
-              f"Codex 老样式：不算钱（cost 为 None），占周额度 {lc['kpi']['weekQuota']}% 和新页面同一算法")
-        check(_close(la['kpi']['cost'], 0.03) and 'weekQuota' not in la['kpi'] and la['kpi']['requests'] == fx['agy']['today_requests'],
-              f"agy 老样式：费用只算提供方报的（{la['kpi']['cost']}）")
-        # 复核 11-23：只有部分请求报了费用时，“每次”按报了费用的次数算；没有报费用的桶 cost 为 None（不写 $0.00）
-        rawa = hub.query('30d', 'agy', now=now, raw=True)['kept']['agy']
-        want_pr = sum(1 for r, s in rawa if s != 'unpriced' and r[0] >= day_start(now) * 1000)
-        ab = [b for b in la['buckets'] if b['requests']]
-        check(la['kpi']['pricedRequests'] == want_pr and 0 < want_pr < la['kpi']['requests'] and
-              all(b['cost'] is None for b in la['buckets'] if not b['requests']) and
-              _close(sum(b['cost'] for b in ab if b['cost'] is not None), la['kpi']['cost'], 1e-4) and
-              all((v['cost'] is None) or v['cost'] >= 0 for b in ab for v in b['models'].values()),
-              f"agy 只有部分请求报了费用：pricedRequests {la['kpi']['pricedRequests']}／{la['kpi']['requests']}，没费用的桶不写 0")
+        tc = fx['codex']['today_cost']
+        check(_close(lc['kpi']['cost'], tc, 1e-4) and _close(lc['today']['cost'], tc, 1e-4) and
+              _close(lc['kpi']['weekQuota'], fx['codex']['week_quota_today'], 1e-6) and lc['kpi'].get('approxSpeed') is True and
+              _close(sum(b['cost'] for b in lc['buckets'] if b['cost'] is not None), tc, 1e-4) and lc['kpi']['pricedRequests'] == 4,
+              f"Codex 老样式：按 OpenAI 官方价估算 {lc['kpi']['cost']}，占周额度 {lc['kpi']['weekQuota']}% 照旧给")
+        check(_close(la['kpi']['cost'], fx['agy']['cost'], 1e-4) and 'weekQuota' not in la['kpi'] and la['kpi']['requests'] == fx['agy']['today_requests']
+              and la['kpi']['pricedRequests'] == 5,
+              f"agy 老样式：报了的用报的，其余按 Google 官方价（{la['kpi']['cost']}，5 次都有价）")
+        # 复核 11-23（11-30 换成 Codex 7 天：3 天前的 gpt-5-codex 不在官方价表里）：只有部分请求能定价时，“每次”按有价的次数算；
+        # 没有可定价记录的桶 cost 为 None（不写 $0.00）
+        l7 = hub.legacy('7d', 'codex', now=now)
+        rawc = hub.query('30d', 'codex', now=now, raw=True)['kept']['codex']
+        want_pr = sum(1 for r, s in rawc if s != 'unpriced' and r[0] >= day_start(now, 6) * 1000)
+        cb7 = [b for b in l7['buckets'] if b['requests']]
+        check(l7['kpi']['pricedRequests'] == want_pr == 4 and l7['kpi']['requests'] == fx['codex']['week_requests'] and
+              all(b['cost'] is None for b in l7['buckets'] if not b['requests']) and any(b['cost'] is None for b in cb7) and
+              _close(sum(b['cost'] for b in cb7 if b['cost'] is not None), l7['kpi']['cost'], 1e-4) and
+              all((v['cost'] is None) or v['cost'] >= 0 for b in cb7 for v in b['models'].values()),
+              f"Codex 7 天只有部分请求能定价：pricedRequests {l7['kpi']['pricedRequests']}／{l7['kpi']['requests']}，没价的桶不写 0")
         check(all(s['title'] for s in lc['sessions'] + la['sessions']) and any(s['sid'] for s in lc['sessions']) and any(not s['sid'] for s in lc['sessions']),
               '用量最多的对话：都有标题；工作台里的带工作台 sid（能点开），终端的不带')
         check(all(isinstance(m['label'], str) and m['label'] for m in lc['models'] + la['models']), '模型都有显示名')
@@ -548,8 +567,8 @@ def run(check):
               'sid' not in rx.get('codex:' + XA, {'sid': 1}) and rx['codex:' + XA]['title'] == 'X 的终端对话' and
               rx.get('claude:' + CA, {}).get('sid') == CA and rx['claude:' + CA]['title'] == '标题' + CA[:4] and
               rx.get('agy:' + GG, {}).get('title') == 'G 的标题' and rx.get('agy:' + GT, {}).get('title') == 'T 的终端对话' and
-              rx['codex:' + XA]['cost'] is None and rx['agy:' + GG]['cost'] == 0.03,
-              '排行标题：工作台对话用工作台标题并给 sid；Codex 终端用 session_index；agy 用摘要库；Codex 费用为空')
+              _close(rx['codex:' + XA]['cost'], fx['codex']['x_cost'], 1e-4) and rx['agy:' + GG]['cost'] == 0.03,
+              '排行标题：工作台对话用工作台标题并给 sid；Codex 终端用 session_index；agy 用摘要库；Codex 费用按官方价、agy 报了的用报的')
         crk = [{'sid': x['sid'], 'title': x['title'], 'requests': x['requests'], 'tokens': x['tokens'], 'cost': x['cost']} for x in rk if x['provider'] == 'claude']
         check(crk == q_old['sessions'] and len(crk) == 1,
               f'排行里的 Claude 对话就是 query() 的 sessions（工作台对话，{len(crk)} 个）')
@@ -736,9 +755,25 @@ def run(check):
             check(ns['USAGE'] is u5 and vars(u5) == before and UP.HUB.started is False,
                   'setup：不换、不改 USAGE；导入时不扫任何目录（Codex、agy 还没开始）')
             sm = api['usage-summary']({})
-            check(sm == u5.summary() and set(sm) == {'scanning', 'today'} and UP.HUB.started is True,
-                  f'usage-summary 返回和原来一样（{sm}），第一次调用时后台启动扫描')
+            check(set(sm) == {'scanning', 'today', 'providers'} and sm['scanning'] is True and UP.HUB.started is True and
+                  [p['id'] for p in sm['providers']] == ['claude', 'codex', 'agy'],
+                  f'usage-summary 第一次调用时后台启动扫描，扫描中 scanning 为 True（{sm}）')
             wait_scan(UP.HUB, None, 20)
+            # 11-30：侧栏的今天＝三家合计（Claude 只算工作台，Codex、agy 按官方 API 价估算），分家的数在 providers。
+            # 前面几段往这个 HOME 追加过记录，这里不比 fx，和“全部”页同一时刻各家的 KPI 逐项比（金额绝对值第 2 段已按手算值验过）
+            sm, cs = api['usage-summary']({}), u5.summary()['today']
+            pv = {p['id']: p for p in sm['providers']}
+            kp = {p['id']: p['kpi'] for p in UP.HUB.query('today')['providers']}
+            want_req = cs['requests'] + kp['codex']['requests'] + kp['agy']['requests']
+            want_cost = cs['cost'] + (kp['codex']['cost'] or 0) + (kp['agy']['cost'] or 0)
+            check(sm['scanning'] is False and sm['today']['requests'] == want_req and _close(sm['today']['cost'], want_cost, 1e-3) and
+                  pv['claude']['requests'] == cs['requests'] and _close(pv['claude']['cost'], cs['cost'], 1e-4) and
+                  all(pv[p]['requests'] == kp[p]['requests'] and pv[p]['tokens'] == kp[p]['tokens'] and
+                      _close(pv[p]['cost'] or 0, kp[p]['cost'] or 0, 1e-4) for p in ('codex', 'agy')) and
+                  kp['codex']['requests'] > 0 and kp['agy']['requests'] > 0 and (kp['codex']['cost'] or 0) > 0 and (kp['agy']['cost'] or 0) > 0 and
+                  sm['today']['tokens'] == cs['tokens'] + kp['codex']['tokens'] + kp['agy']['tokens'],
+                  f"usage-summary 今天三家合计：{sm['today']['requests']} 次（应为 {want_req}）、${sm['today']['cost']}（应为 {round(want_cost, 4)}），"
+                  f"分家和“全部”页对得上：{[(p['id'], p['requests'], p['cost']) for p in sm['providers']]}")
             d = api['usage']({'range': 'today', 'provider': 'all'})
             d0 = u5.query('today')
             check(set(d) == base_keys | {'providers', 'usageBuckets', 'speed', 'ranking', 'hasTasks'} and
@@ -790,6 +825,47 @@ def run(check):
                   f'换 HOME、共用缓存后：今天 {rb["today"]}（应为 {want_t}）、7 天 {rb["7d"]}（应为 {want_w}），上一个 HOME 的缓存条目不算')
         finally:
             UP.NS, UP.HUB, PV.CONV_DIR, PV.DATA_DIR = old_ns, old_hub, old_conv, old_data
+
+        # ---- 13. 11-30 官方价表（prices_p）：期望值按官方价格页的单价手算，不调 prices_p 的内部函数
+        import prices_p as PP
+        lt = lambda s: int(datetime.strptime(s, '%Y-%m-%d %H:%M').timestamp() * 1000)  # noqa: E731  本机时间
+        T = lt('2026-11-30 12:00')
+        cases = [
+            ('Gemini 4 Neon 输入 100 万＝$3.00', PP.list_cost('gemini-4-neon', T, 10**6, 0, 0, 0), 3.00),
+            ('思考档后缀同价：gemini-4-neon-high 缓存读 100 万＝$0.15', PP.list_cost('gemini-4-neon-high', T, 0, 10**6, 0, 0), 0.15),
+            ('两层后缀：gemini-4-hydrogen-tiered-high 输出 100 万＝$7.50', PP.list_cost('gemini-4-hydrogen-tiered-high', T, 0, 0, 0, 10**6), 7.50),
+            ('Gemini 3.8 Flash 2026-12-31 输入＝$0.75', PP.list_cost('gemini-3.8-flash-low', lt('2026-12-31 23:59'), 10**6, 0, 0, 0), 0.75),
+            ('Gemini 3.8 Flash 2027-01-01 起输入＝$1.50', PP.list_cost('gemini-3.8-flash', lt('2027-01-01 00:00'), 10**6, 0, 0, 0), 1.50),
+            ('Gemini 4 Argon 11-30 输出＝$10', PP.list_cost('gemini-4-argon', lt('2026-11-30 23:59'), 0, 0, 0, 10**6), 10.00),
+            ('Gemini 4 Argon 12-01 起输出＝$20', PP.list_cost('gemini-4-argon', lt('2026-12-01 00:00'), 0, 0, 0, 10**6), 20.00),
+            ('3.1 Pro 提示正好 20 万按短档', PP.list_cost('gemini-3.1-pro', T, 200_000, 0, 0, 0), 200_000 * 2.00 / 1e6),
+            ('3.1 Pro 提示超过 20 万整次按长档', PP.list_cost('gemini-3.1-pro-preview', T, 200_001, 0, 0, 0), 200_001 * 4.00 / 1e6),
+            ('GPT-6.1 Sol Fast 短上下文', PP.list_cost('gpt-6.1-sol', T, 100_000, 100_000, 0, 1000, 'fast'), (100_000 * 4 + 100_000 * 0.20 + 1000 * 20) / 1e6),
+            ('GPT-6.1 Sol Fast 正好 27.2 万按短档', PP.list_cost('gpt-6.1-sol', T, 72_000, 200_000, 0, 0, 'fast'), (72_000 * 4 + 200_000 * 0.20) / 1e6),
+            ('GPT-6.1 Sol Fast 超过 27.2 万整次按长档', PP.list_cost('gpt-6.1-sol', T, 100_000, 200_000, 0, 1000, 'fast'),
+             (100_000 * 8 + 200_000 * 0.40 + 1000 * 30) / 1e6),
+            ('GPT-6 Astra 标准档缓存写按 30m write（短档 $12.50）', PP.list_cost('gpt-6-astra', T, 0, 0, 100_000, 0), 100_000 * 12.50 / 1e6),
+            ('GPT-6 Astra 100 万缓存写超过 27.2 万，按长档 30m write $25', PP.list_cost('gpt-6-astra', T, 0, 0, 10**6, 0), 25.00),
+            ('GPT-5.5 没写缓存写价，按输入价（短档 $5）', PP.list_cost('gpt-5.5', T, 0, 0, 100_000, 0), 100_000 * 5.00 / 1e6),
+            ('GPT-5.5 Fast 没写长档价，用 Fast 短档（T3 ratesAt）', PP.list_cost('gpt-5.5', T, 100_000, 200_000, 0, 0, 'fast'),
+             (100_000 * 12.5 + 200_000 * 1.25) / 1e6),
+            ('GPT-5.4 nano 没有 Fast 档，按标准档', PP.list_cost('gpt-5.4-nano', T, 10**6, 0, 0, 0, 'fast'), 0.20),
+            ('GPT-6.2 Sol Ultrafast 2027-02-28 是 3 倍（短档 $6）', PP.list_cost('gpt-6.2-sol', lt('2027-02-28 12:00'), 100_000, 0, 0, 0, 'ultrafast'),
+             100_000 * 6.00 / 1e6),
+            ('GPT-6.2 Sol Ultrafast 2027-03-01 起 6 倍（短档 $12）', PP.list_cost('gpt-6.2-sol', lt('2027-03-01 12:00'), 100_000, 0, 0, 0, 'ultrafast'),
+             100_000 * 12.00 / 1e6),
+            ('Antigravity 里的 Claude 用 Anthropic 官方价（Opus 5.5 输入 $4）', PP.list_cost('claude-opus-5-5', T, 10**6, 0, 0, 0), 4.00),
+        ]
+        bad = [(n, got, want) for n, got, want in cases if got is None or not _close(got, want, 1e-9)]
+        check(not bad, f'官方价表 {len(cases) - len(bad)}／{len(cases)} 项对得上' + (f'；不对的：{bad}' if bad else ''))
+        check(all(PP.list_cost(m, T, 1, 1, 1, 1) is None for m in ('antigravity-model-1535', 'gpt-5-codex', 'gemini-9-unknown', '', 'opus')),
+              '官方价格页上没有的模型（antigravity-model-1535、gpt-5-codex 等）不估价，不拿相近型号凑数')
+        rf = [T, 'gpt-6-astra', 's', 1000, 2000, 0, 100, 0, None, None, '', None, 'fast']
+        check(UP.Aggregator.price(rf) == (PP.list_cost('gpt-6-astra', T, 1000, 2000, 0, 100, 'fast'), 'modelPriced') and
+              _close(UP.Aggregator.price(rf)[0], (1000 * 20 + 2000 * 2.00 + 100 * 100) / 1e6) and
+              UP.Aggregator.price(rf[:9] + [0.5] + rf[10:]) == (0.5, 'providerReported') and
+              UP.Aggregator.price([T, 'mystery', 's', 1, 1, 0, 1, 0, None, None, '', None, 'standard']) == (0.0, 'unpriced'),
+              '记录的速度档参与定价（Fast 档 2 倍）；提供方报了费用仍以报的为准；认不出的模型 unpriced')
     finally:
         UP.ZSTD_MODE, UP.read_codex_rollout = saved_zmode, saved_read
         shutil.rmtree(tmp, ignore_errors=True)

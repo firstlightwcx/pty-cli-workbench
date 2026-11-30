@@ -21,10 +21,10 @@ async function api(p, body) {
 const NATIVE = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.cwb);
 function native(msg) { try { window.webkit.messageHandlers.cwb.postMessage(msg); } catch {} }
 function notifyLocal(title, text, sid) {
-  if (NATIVE) { native({type: 'notify', title: title || 'Claude 工作台', text: text || '', sid: sid || ''}); return; }  // 原生 App：系统通知
+  if (NATIVE) { native({type: 'notify', title: title || '风洞三叶', text: text || '', sid: sid || ''}); return; }  // 原生 App：系统通知
   if (!('Notification' in window) || Notification.permission !== 'granted') return;
   try {
-    const n = new Notification(title || 'Claude 工作台', {body: text || '', tag: 'cwb-' + (sid || '') + '-' + (text || '').slice(0, 8), icon: '/static/icon.svg'});
+    const n = new Notification(title || '风洞三叶', {body: text || '', tag: 'cwb-' + (sid || '') + '-' + (text || '').slice(0, 8), icon: '/static/icon.svg'});
     n.onclick = () => { window.focus(); if (sid && sid !== S.cur) openSession(sid); n.close(); };
   } catch {}
 }
@@ -722,7 +722,9 @@ function sessionRow(s, showProject) {
   a.title = s.title; a.dataset.sid = s.sid;
   const dot = s.attention ? 'att' : s.busy ? 'busy' : s.running ? 'on' : '';
   a.innerHTML = `<span class="sdot ${dot}"></span><span class="stitle">${s.pinned ? '<i class="pin">⬆</i>' : ''}${esc(s.title)}${s.wt ? '<span class="wtag">工作树</span>' : ''}` +
-    (showProject ? `<span class="phint">${esc(projName(s.sid))}</span>` : '') + `</span><span class="stime">${fmtTime(s.mtime)}</span>` +
+    (showProject ? `<span class="phint">${esc(projName(s.sid))}</span>` : '') + '</span>' +
+    /* 11-26：放在标题外面，标题长被省略号截断时也看得见 */
+    (s.unsent ? '<span class="wtag unsent" title="消息还停在输入框里，没有发出">未发出</span>' : '') + `<span class="stime">${fmtTime(s.mtime)}</span>` +
     `<button class="smore" title="更多">⋯</button>`;
   a.onclick = e => { if (e.target.closest('.smore')) { e.stopPropagation(); sessionMenu(e.target, s); return; } if (window.CWB && CWB.sideClick && CWB.sideClick(e, s)) return; openSession(s.sid); };
   a.oncontextmenu = e => { e.preventDefault(); sessionMenu({x: e.clientX, y: e.clientY}, s); };
@@ -933,7 +935,7 @@ function renderTop() {
   const cwdEl = $('#cwd');
   cwdEl.textContent = compact;
   cwdEl.title = full ? '在访达中显示：' + full : '';
-  document.title = (S.title || '新对话') + ' · Claude 工作台';
+  document.title = (S.title || '新对话') + ' · 风洞三叶';
 }
 $('#title').ondblclick = () => { const s = findSession(S.cur); if (s) renameSession(s); };
 $('#title').title = '双击改名';
@@ -1080,7 +1082,8 @@ function zhSpin(t) {
   const dur = d => d.trim().replace(/(\d+)h/, '$1小时').replace(/(\d+)m/, '$1分').replace(/(\d+)s/, '$1秒').replace(/\s+/g, '');
   const eff = e => ({low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高'}[e] || e);
   /* 11-12：网关慢、CLI 等待或重试时的状态行 */
-  t = t.replace(/^Waiting for API response/i, '等待接口响应').replace(/(?:will retry|next try) in ([\dhms ]+?)(?=\s*(?:·|$))/i, (m, d) => dur(d) + '后重试')
+  /* 11-26：CLI 2.1.325 接口出错重试时是“API error · Retrying in 5s · attempt 1/10” */
+  t = t.replace(/^Waiting for API response/i, '等待接口响应').replace(/^API error\b/i, '接口出错').replace(/(?:will retry|next try|Retrying) in ([\dhms ]+?)(?=\s*(?:·|\(|$))/i, (m, d) => dur(d) + '后重试')
     .replace(/check your network/i, '请检查网络').replace(/esc to interrupt/i, '按 Esc 可中断').replace(/attempt (\d+(?:\/\d+)?)/i, '第 $1 次尝试')
     .replace(/thinking some more with (\w+) effort/i, (m, e) => '继续思考（' + eff(e) + '）').replace(/thinking (?:some )?more/i, '继续思考')
     .replace(/still thinking/i, '仍在思考').replace(/deep in thought/i, '深度思考中').replace(/picking the thought back up/i, '接着思考');
@@ -1154,6 +1157,22 @@ function renderNotice() {
   if (noticeEl.hidden !== !msg) noticeEl.hidden = !msg;
   if (msg) noticeEl.querySelector('.nm').textContent = msg;
 }
+/* ---- 11-26：消息停在 CLI 输入框里没发出（补全菜单吃掉回车等）：输入框上方的提示条和“发送” ---- */
+const draftEl = document.createElement('div');
+draftEl.id = 'draftBar'; draftEl.hidden = true;
+draftEl.innerHTML = '<div class="nt"><b>消息还没发出</b><span class="nm"></span></div><div class="nk"><button type="button" class="dsend">发送</button></div>';
+$('#dock').insertBefore(draftEl, $('#composer'));
+draftEl.querySelector('.dsend').onclick = () => {
+  if (!S.cur) return;
+  draftEl.hidden = true;
+  api('send-draft', {sid: S.cur}).then(d => { if (d && d.ok === false) toast('这条消息已经发出了'); }).catch(e => { toast(e.message); renderDraft(); });
+};
+function renderDraft() {
+  const st = S.runner;
+  const msg = st && st.alive && st.draft && !st.dialog && ![...S.perms.values()].some(p => p.sid === S.cur) ? st.draft : '';
+  if (draftEl.hidden !== !msg) draftEl.hidden = !msg;
+  if (msg) draftEl.querySelector('.nm').textContent = msg.length > 200 ? msg.slice(0, 200) + '…' : msg;
+}
 function updateRunner(st) {
   S.runner = st;
   if (st) S.exit = st.alive ? null : (st.exit || null);
@@ -1161,6 +1180,7 @@ function updateRunner(st) {
   renderSpin();
   renderExit();
   renderNotice();
+  renderDraft();
   const busy = !!(st && st.alive && st.busy);
   $('#spinner').hidden = true;
   $('#spinText').textContent = busy ? (st.spinner || '处理中…') : '';
@@ -1582,6 +1602,7 @@ $('#card').addEventListener('click', e => {
 function showModal() {
   if (NATIVE) native({type: 'badge', n: 0});  // 11-25 用户要求：程序坞图标不显示数字（原来是等你确认数＋未读数）；发 0 顺带清掉旧角标
   renderNotice();
+  renderDraft();  // 11-26
   if (S.modalKey === 'ask') return;
   const inline = p => { try { return !!(window.CWB && CWB.inlinePerm && CWB.inlinePerm(p)); } catch { return false; } };  // 第十五轮 F1：带计划全文的计划确认画在时间线里（ux-k.js）
   const perm = [...S.perms.values()].filter(p => !inline(p)).sort((a, b) => (a.sid === S.cur ? -1 : 0) - (b.sid === S.cur ? -1 : 0))[0];
@@ -1690,7 +1711,9 @@ function setSideFlags(sid, st) {
   S.busyMap[sid] = busy;
   const s = findSession(sid);
   if (!s) { refreshSide(); return; }
-  const f = {running: !!st.alive, busy, attention: !!(st.alive && st.attention)};
+  const f = {running: !!st.alive, busy, attention: !!(st.alive && st.attention), unsent: !!(st.alive && st.draft)};
+  /* 11-26：“未发出”变了要重新取列表：还没记录的对话标题由后台按这条消息给 */
+  if (f.unsent !== !!s.unsent) { Object.assign(s, f); renderSide(); refreshSide(); return; }
   if (f.running !== s.running || f.busy !== s.busy || f.attention !== s.attention) { Object.assign(s, f); renderSide(); }
 }
 function hook(n, ...a) { try { if (window.CWB && CWB['on' + n]) CWB['on' + n](...a); } catch (e) { console.error(e); } }

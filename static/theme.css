@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Claude 工作台 · 主题层（在 app.css 之后加载，只覆盖表现，不改结构）
+   风洞三叶 · 主题层（在 app.css 之后加载，只覆盖表现，不改结构）
    规则：时间线里的 .it / .tl / .live / .spin / .user / .textblock 不加动画、不加过渡；
    动画只用于菜单、弹窗、提示、命令面板、补全、回到底部，以及切换对话时 #feed 淡入一次。
    ========================================================================== */
@@ -473,15 +473,17 @@ body.dragging #composer{border-color:var(--accent);box-shadow:var(--sh2),0 0 0 4
 .cliexit .xt{margin-top:4px;padding:1px 6px;font-size:12px}
 .cliexit .xtail{margin:6px 0 0;padding:8px 12px;max-height:320px;overflow-y:auto;overflow-x:hidden;white-space:pre-wrap;overflow-wrap:anywhere;
   font:12px/1.5 var(--mono);color:var(--muted);background:var(--box);border:1px solid var(--line);border-radius:var(--r-m)}
-#notice{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:0 0 8px;padding:8px 12px;background:var(--surface);
+#notice,#draftBar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:0 0 8px;padding:8px 12px;background:var(--surface);
   border:1px solid color-mix(in srgb,var(--amber) 45%,var(--line2));border-radius:var(--r-l);box-shadow:var(--sh1);font-size:12.5px;min-width:0}
-#notice[hidden]{display:none}
-#notice .nt{display:flex;gap:8px;align-items:baseline;flex:1 1 200px;min-width:0;color:var(--fg2)}
-#notice .nt b{flex:none;color:var(--amber);font-weight:600}
-#notice .nm{min-width:0;overflow-wrap:anywhere}
-#notice .nk{display:flex;flex-wrap:wrap;gap:4px}
+#notice[hidden],#draftBar[hidden]{display:none}
+#notice .nt,#draftBar .nt{display:flex;gap:8px;align-items:baseline;flex:1 1 200px;min-width:0;color:var(--fg2)}
+#notice .nt b,#draftBar .nt b{flex:none;color:var(--amber);font-weight:600}
+#notice .nm,#draftBar .nm{min-width:0;overflow-wrap:anywhere}
+#notice .nk,#draftBar .nk{display:flex;flex-wrap:wrap;gap:4px}
 #notice .nk button{min-width:30px;height:26px;padding:0 8px;border:1px solid var(--line2);border-radius:var(--r-s);background:var(--box);color:var(--fg2);font:12px var(--mono)}
 #notice .nk button:hover{color:var(--strong);background:var(--hover2)}
+#draftBar .dsend{height:26px;padding:0 14px;border:0;border-radius:var(--r-s);background:var(--btn);color:var(--btn-fg);font-size:12px;cursor:pointer;box-shadow:var(--sh1)}  /* 11-26：和输入框的发送键同色 */
+#draftBar .dsend:hover{filter:brightness(1.08)}
 
 /* 第十一轮：窄宽度下气泡里的缩略图不超出 */
 .thumbs img{max-width:100%}
