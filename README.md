@@ -1,7 +1,7 @@
 <div align="center">
 
 # 以 PTY 不改变模型请求头的方式运行 CLI
-### 风洞三叶（原 Claude 工作台） · `pty-cli-workbench`
+### 风洞三叶 · `pty-cli-workbench`
 
 **超轻量（~4 MB 源码 · macOS 仅 1 个 Python 依赖）的跨平台多 CLI 桌面工作台**
 **真实伪终端（PTY / Windows ConPTY）原样运行官方交互式 CLI · 不调 SDK · 不改模型请求头 · 远离第三方调用风控与封号风险**
