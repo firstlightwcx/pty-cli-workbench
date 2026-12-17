@@ -4917,9 +4917,14 @@ def api_rename(b):
 
 
 # ---------------------------------------------------------------- 第四轮：审阅、Git、多任务、工作树、分叉、预热、定时、预览、扩展
-def git(cwd, *args, timeout=20):
+def git(cwd, *args, timeout=20, readonly=False):
     try:
-        p = subprocess.run(['git', '-C', cwd, *args], capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL)
+        kw = {'capture_output': True, 'timeout': timeout, 'stdin': subprocess.DEVNULL}
+        if readonly:
+            kw['env'] = dict(os.environ, GIT_OPTIONAL_LOCKS='0')
+        if sys.platform == 'win32':
+            kw['creationflags'] = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+        p = subprocess.run(['git', '-C', cwd, *args], **kw)
         return p.returncode, p.stdout.decode('utf-8', 'replace'), p.stderr.decode('utf-8', 'replace')
     except Exception as e:
         return 1, '', str(e)
@@ -4941,24 +4946,104 @@ def is_trusted(cwd):
 
 
 def git_top(cwd):
-    rc, out, _ = git(cwd, 'rev-parse', '--show-toplevel')
+    rc, out, _ = git(cwd, 'rev-parse', '--show-toplevel', readonly=True)
     return out.strip() if rc == 0 else None
 
 
 KIND = {'M': '修改', 'A': '新增', 'D': '删除', 'R': '重命名', 'C': '复制', 'U': '冲突', '?': '未跟踪'}
+GIT_CONFLICTS = {'DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU'}
+GIT_EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
+
+
+def api_git_repos(b):
+    """项目本身（含项目位于仓库子目录）和下一层独立仓库；不递归扫描依赖目录。"""
+    cwd = os.path.realpath(os.path.expanduser(b.get('cwd') or ''))
+    if not b.get('cwd') or not os.path.isdir(cwd):
+        raise ValueError('项目文件夹不存在')
+    candidates = [cwd]
+    with os.scandir(cwd) as entries:
+        candidates += sorted(e.path for e in entries if not e.name.startswith('.')
+                             and e.name not in {'node_modules', 'vendor', 'dist', 'build', '__pycache__'}
+                             and e.is_dir(follow_symlinks=False) and os.path.exists(os.path.join(e.path, '.git')))
+    git_map = load_conf().get('git_repos', {})
+    extras = git_map.get(cwd, [])
+    if not extras:
+        nc = os.path.normcase(cwd)
+        for k, v in git_map.items():
+            if os.path.normcase(os.path.realpath(k)) == nc and isinstance(v, list):
+                extras = v
+                break
+    extras_norm = {os.path.normcase(os.path.realpath(p)) for p in extras if isinstance(p, str)}
+    candidates += [p for p in extras if isinstance(p, str) and os.path.isdir(p)]
+    repos, seen = [], set()
+    for path in candidates:
+        top = git_top(path)
+        if not top:
+            continue
+        top = os.path.realpath(top)
+        key = os.path.normcase(top)
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            rel = os.path.relpath(top, cwd)
+        except ValueError:
+            rel = os.path.basename(top)
+        item = {'cwd': top, 'name': os.path.basename(top), 'rel': rel, 'manual': key in extras_norm}
+        try:
+            status = api_git_status({'cwd': top, 'summary': True, '_top': top})
+            if not status.get('git'):
+                raise ValueError('仓库已不存在')
+            item.update({k: status[k] for k in ('branch', 'detached', 'unborn', 'ahead', 'behind', 'upstream', 'counts')})
+        except ValueError as e:
+            item['error'] = str(e)
+        repos.append(item)
+    return {'cwd': cwd, 'repos': repos}
+
+
+def api_git_add_repo(b):
+    cwd = os.path.realpath(os.path.expanduser(b.get('cwd') or ''))
+    path = os.path.expanduser((b.get('path') or '').strip())
+    if not b.get('cwd') or not os.path.isdir(cwd) or not path:
+        raise ValueError('请选择项目并填写仓库路径')
+    path = os.path.realpath(path if os.path.isabs(path) else os.path.join(cwd, path))
+    top = git_top(path) if os.path.isdir(path) else None
+    if not top:
+        raise ValueError('这个文件夹不是 Git 仓库')
+    top = os.path.realpath(top)
+    try:
+        inside_proj = os.path.commonpath([os.path.normcase(cwd), os.path.normcase(top)]) == os.path.normcase(cwd)
+    except ValueError:
+        inside_proj = False
+    if not inside_proj:
+        raise ValueError('请选择这个项目目录内的仓库')
+    with G:
+        conf = load_conf()
+        extras = conf.setdefault('git_repos', {}).setdefault(cwd, [])
+        if os.path.normcase(top) not in {os.path.normcase(os.path.realpath(p)) for p in extras if isinstance(p, str)}:
+            extras.append(top)
+            save_conf(conf)
+    return {'cwd': top}
 
 
 def api_git_status(b):
     cwd = b.get('cwd') or ''
-    top = git_top(cwd) if os.path.isdir(cwd) else None
+    top = b.get('_top') or (git_top(cwd) if os.path.isdir(cwd) else None)
     if not top:
         return {'git': False}
-    branch = git(cwd, 'rev-parse', '--abbrev-ref', 'HEAD')[1].strip()
-    rc, ab, _ = git(cwd, 'rev-list', '--left-right', '--count', '@{upstream}...HEAD')
+    cwd = os.path.realpath(top)
+    head = git(cwd, 'rev-parse', '--verify', 'HEAD', readonly=True)[0] == 0
+    branch = git(cwd, 'symbolic-ref', '--quiet', '--short', 'HEAD', readonly=True)[1].strip()
+    detached = not bool(branch)
+    if detached:
+        branch = '分离 HEAD · ' + git(cwd, 'rev-parse', '--short', 'HEAD', readonly=True)[1].strip()
+    rc, ab, _ = git(cwd, 'rev-list', '--left-right', '--count', '@{upstream}...HEAD', readonly=True)
     behind = ahead = None
     if rc == 0 and len(ab.split()) == 2:
         behind, ahead = map(int, ab.split())
-    _, st, _ = git(cwd, 'status', '--porcelain=v1', '-z', '--untracked-files=normal')
+    result, st, err = git(cwd, 'status', '--porcelain=v1', '-z', '--untracked-files=normal', readonly=True)
+    if result:
+        raise ValueError(err.strip()[:300] or '读取 Git 状态失败')
     ent, files, i = st.split('\0'), [], 0
     while i < len(ent):
         e = ent[i]
@@ -4966,22 +5051,41 @@ def api_git_status(b):
         if len(e) < 4:
             continue
         x, y, path = e[0], e[1], e[3:]
-        if x in 'RC':
+        if x in 'RC' or y in 'RC':
             i += 1
         code = x if x not in ' ?' else y
-        files.append({'path': path, 'x': x, 'y': y, 'kind': KIND.get(code, '修改'), 'untracked': x == '?', 'dir': path.endswith('/')})
-    _, ns, _ = git(cwd, 'diff', 'HEAD', '--numstat')
+        conflict = x + y in GIT_CONFLICTS
+        files.append({'path': path, 'x': x, 'y': y, 'kind': '冲突' if conflict else KIND.get(code, '修改'),
+                      'conflict': conflict, 'untracked': x == '?', 'dir': path.endswith('/'),
+                      'staged': not conflict and x not in ' ?', 'unstaged': not conflict and x != '?' and y != ' '})
+    counts = {'files': len(files), 'conflicts': sum(f['conflict'] for f in files), 'staged': sum(f['staged'] for f in files),
+              'unstaged': sum(f['unstaged'] for f in files), 'untracked': sum(f['untracked'] for f in files)}
+    if b.get('summary'):
+        return {'git': True, 'branch': branch, 'detached': detached, 'unborn': not head, 'ahead': ahead, 'behind': behind,
+                'upstream': rc == 0, 'counts': counts}
+    base = 'HEAD' if head else GIT_EMPTY_TREE
+    _, ns, _ = git(cwd, 'diff', base, '--numstat', '-z', readonly=True)
     stat = {}
-    for line in ns.splitlines():
-        p = line.split('\t')
+    rows, j = ns.split('\0'), 0
+    while j < len(rows):
+        p = rows[j].split('\t', 2)
+        j += 1
         if len(p) == 3:
-            stat[p[2]] = (p[0], p[1])
+            path = p[2]
+            if not path and j + 1 < len(rows):  # --numstat -z 的重命名：空路径、旧路径、新路径
+                path = rows[j + 1]
+                j += 2
+            stat[path] = (p[0], p[1])
     for f in files:
         a, d = stat.get(f['path'], ('', ''))
         f['add'], f['del'] = a, d
-    remote = git(cwd, 'remote', 'get-url', 'origin')[1].strip()
-    return {'git': True, 'top': top, 'branch': branch, 'ahead': ahead, 'behind': behind, 'upstream': rc == 0,
-            'files': files[:400], 'more': max(0, len(files) - 400), 'remote': remote}
+    remote = git(cwd, 'remote', 'get-url', 'origin', readonly=True)[1].strip()
+    upstream_name = git(cwd, 'rev-parse', '--abbrev-ref', '@{upstream}', readonly=True)[1].strip() if rc == 0 else ''
+    last = git(cwd, 'log', '-1', '--format=%h%x00%s%x00%an%x00%ct', readonly=True)[1].strip().split('\0') if head else []
+    last_commit = dict(zip(('hash', 'subject', 'author', 'time'), last)) if len(last) == 4 else None
+    return {'git': True, 'top': cwd, 'branch': branch, 'ahead': ahead, 'behind': behind, 'upstream': rc == 0,
+            'files': files[:400], 'more': max(0, len(files) - 400), 'remote': remote, 'counts': counts,
+            'detached': detached, 'unborn': not head, 'upstream_name': upstream_name, 'last_commit': last_commit}
 
 
 def api_git_diff(b):
@@ -4990,9 +5094,9 @@ def api_git_diff(b):
     if not top:
         raise ValueError('不是 git 仓库')
     full = os.path.realpath(os.path.join(top, path))
-    if not full.startswith(os.path.realpath(top) + os.sep):
+    if not os.path.normcase(full).startswith(os.path.normcase(os.path.realpath(top)) + os.sep):
         raise ValueError('路径不在仓库内')
-    rc, out, _ = git(top, 'ls-files', '--error-unmatch', '--', path)
+    rc, out, _ = git(top, 'ls-files', '--error-unmatch', '--', path, readonly=True)
     if rc != 0:  # 未跟踪的新文件：整份当作新增
         try:
             with open(full, 'rb') as f:
@@ -5003,7 +5107,9 @@ def api_git_diff(b):
             return {'diff': '', 'binary': True, 'new': True}
         lines = raw.decode('utf-8', 'replace').split('\n')[:3000]
         return {'diff': f'@@ -0,0 +1,{len(lines)} @@\n' + '\n'.join('+' + l for l in lines), 'binary': False, 'new': True}
-    _, out, _ = git(top, 'diff', 'HEAD', '--no-color', '--no-ext-diff', '-U3', '--', path)
+    has_head = git(top, 'rev-parse', '--verify', 'HEAD', readonly=True)[0] == 0
+    base = 'HEAD' if has_head else GIT_EMPTY_TREE
+    _, out, _ = git(top, 'diff', base, '--no-color', '--no-ext-diff', '-U3', '--', path, readonly=True)
     if 'Binary files' in out[:2000] and '@@' not in out:
         return {'diff': '', 'binary': True}
     return {'diff': out[:800_000], 'binary': False}
@@ -6365,7 +6471,8 @@ API = {'projects': api_projects, 'open': api_open, 'new': api_new, 'send': api_s
        'screen': api_screen, 'open-file': api_open_file, 'upload': api_upload, 'locate': api_locate,
        'archive': api_archive, 'delete': api_delete, 'delete-project': api_delete_project, 'notify': api_notify, 'search': api_search, 'files': api_files,
        'commands': api_commands, 'subagent': api_subagent, 'agents': api_agents, 'shell-output': api_shell_output, 'pin': api_pin, 'hide-project': api_hide_project, 'rename-project': api_rename_project,
-       'rename': api_rename, 'git-status': api_git_status, 'git-diff': api_git_diff, 'git-revert': api_git_revert,
+       'rename': api_rename, 'git-repos': api_git_repos, 'git-add-repo': api_git_add_repo,
+       'git-status': api_git_status, 'git-diff': api_git_diff, 'git-revert': api_git_revert,
        'git-commit': api_git_commit, 'git-push': api_git_push, 'git-pr': api_git_pr, 'open-editor': api_open_editor,
        'tasks': api_tasks, 'fork': api_fork, 'fork-at': api_fork_at, 'page': api_page, 'press': api_press, 'project-opts': api_project_opts, 'prewarm': api_prewarm,
        'schedules': api_schedules, 'preview': api_preview, 'extensions': api_extensions,
