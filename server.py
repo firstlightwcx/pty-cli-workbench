@@ -249,6 +249,8 @@ def load_prefs(c=None):
            'extraModels': [x for x in (p.get('extraModels') or []) if isinstance(x, str)]}
     if p.get('ctxStatus') is False:  # 第十五轮 A1：上下文用量（状态行）默认开，只在关掉时带 ctxStatus: false
         out['ctxStatus'] = False
+    if p.get('codexBalance') is True:  # Codex 用第三方服务时读配置里的令牌查余额（quota_hub），默认关，只在打开时带
+        out['codexBalance'] = True
     return out
 
 
@@ -341,8 +343,17 @@ def api_prefs(b):
                 if st.get('ctxStatus') is False:
                     cur['ctxStatus'] = False
                 CX.PREF['t'] = 0
+            if 'codexBalance' in st:  # true 打开，其余关
+                cur.pop('codexBalance', None)
+                if st.get('codexBalance') is True:
+                    cur['codexBalance'] = True
             c['prefs'] = cur
             save_conf(c)
+        if 'codexBalance' in st:  # 开关 Codex 余额查询，马上查一次并推送
+            try:
+                QH.balance_pref_changed()
+            except Exception as e:
+                log('Codex 余额：开关后刷新失败', repr(e))
         if 'defaults' in st or 'ctxStatus' in st:  # 默认值变了：按旧默认值预热的 CLI 不再适用
             for k, r in list(PREWARM.items()):
                 PREWARM.pop(k, None)

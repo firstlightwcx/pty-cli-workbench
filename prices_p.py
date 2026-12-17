@@ -127,9 +127,15 @@ def gemini_key(model):
     return GEMINI_ALIAS.get(m, m) if (m in GEMINI or m in GEMINI_ALIAS) else ''
 
 
+_OPENAI_EFFORT = re.compile(r'-(?:minimal|low|medium|high|xhigh)$')
+
+
 def openai_key(model):
     m = (model or '').strip().lower()
-    return m if m in OPENAI else ''
+    if m in OPENAI:
+        return m
+    s = _OPENAI_EFFORT.sub('', m)
+    return s if s in OPENAI else ''
 
 
 def openai_cost(model, ts_ms, u, c, cw, o, speed='standard'):

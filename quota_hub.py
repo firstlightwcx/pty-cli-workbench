@@ -14,7 +14,7 @@
 - Claude：T3 经 Agent SDK 的 get_usage 和 rate_limit_event 取额度；工作台只读状态栏脚本写的 ~/.claude/.crs-quota.json（G2／G2a，
   不为拿数据启动 claude，不用 SDK、-p、/api/oauth/usage；也是第十四轮已有链路）。
 - Antigravity：T3 用 OAuth 令牌调 Google 内部接口 v1internal:retrieveUserQuotaSummary（要读钥匙串）；工作台改用命令行
-  `agy -p "/quota" --output-format json`（调研 §6.3 不采用逆向接口；PLAN U3）。返回的 groups/buckets 结构与 T3 解析的 Summary 一致（蛇形命名），
+  `agy usage --output-format json`（不采用逆向接口）。返回的 groups/buckets 结构与 T3 解析的 Summary 一致（蛇形命名），
   解析逻辑照 summaryWindows。
 - Codex：T3 在提供方健康检查里顺带读；工作台复用第十六轮 P 的提供方进程（prov_codex.CodexAdapter.read_quota，写 data/quota-codex.json），
   进程不在时临时起一个 `codex app-server` 只做 initialize＋config/read＋account/rateLimits/read（已有链路＋PLAN U3）。
@@ -62,6 +62,7 @@ _state = {}        # pid -> 最近一次的 P（不含按当前时间算的 elap
 _busy = {}         # pid -> threading.Event（正在刷新；完成时 set）
 _last_try = {}     # pid -> 最近一次开始刷新的时间（秒）
 _codex_raw = {}    # {'ts': 毫秒, 'raw': account/rateLimits/read 的原始结果}：临时进程读到的
+_codex_bal = {}    # 第三方服务余额 {'ts', 'host', 'remaining', 'unit', 'active'} 或 {'ts', 'host', 'error'}
 _sig = {}          # pid -> 上次推送的指纹
 _started = [False]
 
@@ -334,6 +335,41 @@ def codex_file():
 
 
 def read_codex():
+    prev = _state.get('codex')
+    p = _read_codex()
+    try:
+        cp = codex_custom_provider()
+    except Exception:
+        cp = None
+    if cp:
+        import urllib.parse
+        p['thirdParty'] = urllib.parse.urlparse(cp[0]).hostname or ''  # 用第三方服务（只给域名，令牌不出这个模块）
+    bal = codex_balance_out()
+    if bal:
+        ws = bal.pop('windows', None)
+        p['balance'] = bal  # 第三方服务余额（界面展示余额与实际花费）
+        if ws and not p.get('ok'):  # 中转套餐有上限：当成 Codex 的额度窗口（参与最紧额度、用量预警）
+            p.update(ok=True, windows=ws, ts=bal.get('ts') or p.get('ts'), src='relay')
+            p.pop('unavailable', None)
+            if bal.get('plan'):
+                p['plan'] = bal['plan']
+            p = keep_last_good(p, prev)
+    return p
+
+
+def balance_pref_changed():
+    """设置里开关余额查询后：只查一次余额（不跑整套 Codex 刷新），重组 Codex 的 P 并推送。"""
+    def run():
+        try:
+            refresh_codex_balance()
+        except Exception as e:
+            log('Codex 余额：出错', repr(e))
+        _load('codex')
+        push(force=True)
+    threading.Thread(target=run, daemon=True, name='quota-codex-balance').start()
+
+
+def _read_codex():
     """组装 Codex 的 P：状态以 data/quota-codex.json 为准（P 线和这里都往里写）；窗口用 T3 的规则从原始结果重算。"""
     prev = _state.get('codex')
     p = empty_p('codex', 'protocol')
@@ -394,10 +430,300 @@ def read_codex():
     return keep_last_good(p, prev)
 
 
+# ---------------------------------------------------------------- Codex 用第三方服务时查余额（设置里打开 codexBalance 才查）
+# Codex 用自定义 model_provider（API Key，不是 ChatGPT 登录）时，account/rateLimits/read 读不到额度窗口（-32600）。
+# 很多中转平台提供 GET {base_url}/v1/usage（CC Switch 的用量查询脚本也用它），返回剩余余额或套餐限额。
+# 这要读 Codex 配置里的令牌并发请求，和“工作台不碰凭证”的默认做法不同，所以默认关闭；只请求 Codex 配置里的那个 base_url。
+BAL_TIMEOUT = float(os.environ.get('CWB_QUOTA_BAL_TIMEOUT') or 10)
+BAL_KEEP_DAYS = 40
+import urllib.request as _UR  # noqa: E402
+_ORIG_URLOPEN = _UR.urlopen
+
+
+def balance_enabled():
+    try:
+        return bool((NS['load_prefs']() or {}).get('codexBalance'))
+    except Exception:
+        return False
+
+
+def _parse_toml_basic(text):
+    """Python 3.9/3.10 缺少 tomllib 时的极简 TOML 回退解析（仅解析 model_provider 与 [model_providers.<id>] 字符串字段）。"""
+    import re
+    out = {'model_providers': {}}
+    sec = None
+    for raw in text.splitlines():
+        line = raw.split('#', 1)[0].strip()
+        if not line:
+            continue
+        m = re.match(r'^\[([^\]]+)\]$', line)
+        if m:
+            sec = m.group(1).strip()
+            continue
+        m = re.match(r'^([A-Za-z0-9_-]+)\s*=\s*"([^"]*)"$', line)
+        if not m:
+            m = re.match(r"^([A-Za-z0-9_-]+)\s*=\s*'([^']*)'$", line)
+        if not m:
+            continue
+        k, v = m.group(1), m.group(2)
+        if sec is None:
+            out[k] = v
+        elif sec.startswith('model_providers.'):
+            pid = sec.split('.', 1)[1].strip('"\' ')
+            out['model_providers'].setdefault(pid, {})[k] = v
+    return out
+
+
+def codex_custom_provider(codex_home=None):
+    """读 Codex 配置：自定义 provider（不是 openai）且是 https 时返回 (base_url, 令牌)，否则 None。
+    令牌：experimental_bearer_token，或 env_key 指的环境变量（取登录 shell 的环境）。令牌不写日志、不返回给界面。"""
+    ch = codex_home or os.environ.get('CWB_CODEX_HOME') or os.environ.get('CODEX_HOME') or os.path.join(home(), '.codex')
+    ch = os.path.expanduser(ch)
+    cfg_path = os.path.join(ch, 'config.toml')
+    try:
+        try:
+            import tomllib
+            with open(cfg_path, 'rb') as f:
+                cfg = tomllib.load(f)
+        except ImportError:
+            with open(cfg_path, encoding='utf-8') as f:
+                cfg = _parse_toml_basic(f.read())
+    except Exception:
+        return None
+    pid = str(cfg.get('model_provider') or '')
+    prov = (cfg.get('model_providers') or {}).get(pid) if pid and pid != 'openai' else None
+    if not isinstance(prov, dict):
+        return None
+    base = str(prov.get('base_url') or '').strip().rstrip('/')
+    if not base.startswith('https://'):
+        return None
+    tok = prov.get('experimental_bearer_token')
+    if not tok and prov.get('env_key'):
+        env = NS.get('LOGIN_ENV') or {}
+        tok = env.get(str(prov['env_key'])) or os.environ.get(str(prov['env_key']))
+    if not isinstance(tok, str) or not tok.strip():
+        return None
+    return base, tok.strip()
+
+
+def _num(v):
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def relay_subscription(sub):
+    """中转套餐（sub2api 一类的 subscription）：{daily,weekly,monthly}_{limit,usage}_usd、weekly_window_start。
+    有上限的周期出额度窗口（已用％、金额）；周窗口按 weekly_window_start + 7 天给重置时间，日、月没有周期起点就不给。
+    各周期的已用金额（没上限也有）作为中转平台统计的实际花费。"""
+    from datetime import datetime
+    ws, spent = [], {}
+    wk_start = None
+    try:
+        raw_wk = sub.get('weekly_window_start')
+        if raw_wk:
+            s = str(raw_wk).strip()
+            if s.endswith('Z'):
+                s = s[:-1] + '+00:00'
+            wk_start = int(datetime.fromisoformat(s).timestamp() * 1000)
+    except Exception:
+        pass
+    for key, kind, label, reset in (('daily', 'day', '每天', None), ('weekly', 'week', '每周', wk_start and wk_start + 7 * 86400_000),
+                                    ('monthly', 'month', '每月', None)):
+        used, lim = _num(sub.get(f'{key}_usage_usd')), _num(sub.get(f'{key}_limit_usd'))
+        if used is not None:
+            spent[kind] = round(used, 4)
+        if lim and lim > 0 and used is not None:
+            w = {'id': 'relay_' + key, 'kind': kind if kind != 'day' else 'other', 'label': label,
+                 'usedPercent': clamp_percent(used / lim * 100), 'usedUsd': round(used, 2), 'limitUsd': round(lim, 2),
+                 'windowMins': {'day': 1440, 'week': WEEK_MINS, 'month': MONTH_MINS}[kind]}
+            if reset and reset > now_ms():
+                w['resetsAt'] = reset
+            ws.append(w)
+    return {'windows': sort_windows(ws), 'relaySpent': spent} if ws or spent else {}
+
+
+def parse_balance(d):
+    """和 CC Switch 的用量查询脚本同一取法：remaining ?? quota.remaining ?? balance；unit 默认 USD；is_active 默认 True。"""
+    if not isinstance(d, dict):
+        return None
+    q = d.get('quota') if isinstance(d.get('quota'), dict) else {}
+    rem = d.get('remaining')
+    if rem is None:
+        rem = q.get('remaining')
+    if rem is None:
+        rem = d.get('balance')
+    try:
+        rem = float(rem)
+    except (TypeError, ValueError):
+        return None
+    unit = str(d.get('unit') or q.get('unit') or 'USD')
+    act = d.get('is_active', d.get('isValid', True))
+    out = {'remaining': rem, 'unit': unit[:12], 'active': act is not False}
+    sub = d.get('subscription') if isinstance(d.get('subscription'), dict) else None
+    if sub:
+        out.update(relay_subscription(sub))
+        if isinstance(d.get('planName'), str) and d['planName'].strip():
+            out['plan'] = d['planName'].strip()[:40]
+    return out
+
+
+def tls_context():
+    """带令牌的请求必须验证证书。优先用系统默认证书库（Windows 系统根证书与企业自签 CA 均原生生效）；
+    独立 Python 构建（如 macOS uv/python.org）根证书库为空时，再依次回退 certifi、/etc/ssl/cert.pem。"""
+    import ssl
+    ctx = ssl.create_default_context()
+    try:
+        if ctx.cert_store_stats().get('x509_ca', 0) > 0:
+            return ctx
+    except Exception:
+        return ctx
+    for get in (lambda: __import__('certifi').where(), lambda: '/etc/ssl/cert.pem'):
+        try:
+            f = get()
+            if f and os.path.exists(f):
+                return ssl.create_default_context(cafile=f)
+        except Exception:
+            pass
+    return ctx
+
+
+class _SameOriginHttpsRedirect(_UR.HTTPRedirectHandler):
+    """携带 Bearer 令牌时禁止跨主机或降级为 HTTP 的重定向。"""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        import urllib.parse
+        old_p = urllib.parse.urlparse(req.full_url)
+        new_p = urllib.parse.urlparse(urllib.parse.urljoin(req.full_url, newurl))
+        if new_p.scheme != 'https' or new_p.hostname != old_p.hostname or new_p.port != old_p.port:
+            raise ValueError('拒绝跨主机或非 HTTPS 重定向')
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def refresh_codex_balance():
+    if not balance_enabled():
+        with _lock:
+            _codex_bal.clear()
+        return
+    cp = codex_custom_provider()
+    if not cp:
+        with _lock:
+            _codex_bal.clear()
+        return
+    base, tok = cp
+    import urllib.parse
+    import urllib.request
+    host = urllib.parse.urlparse(base).hostname or ''
+    url = (base[:-3] if base.endswith('/v1') else base) + '/v1/usage'
+    out = {'ts': now_ms(), 'host': host}
+    try:
+        req = urllib.request.Request(url, headers={'Authorization': 'Bearer ' + tok, 'Accept': 'application/json',
+                                                   'User-Agent': 'pty-cli-workbench-quota/1.0'})
+        ctx = tls_context()
+        if urllib.request.urlopen is _ORIG_URLOPEN:
+            opener = urllib.request.build_opener(_SameOriginHttpsRedirect, urllib.request.HTTPSHandler(context=ctx))
+            cm = opener.open(req, timeout=BAL_TIMEOUT)
+        else:
+            cm = urllib.request.urlopen(req, timeout=BAL_TIMEOUT, context=ctx)
+        with cm as r:
+            b = parse_balance(json.loads(r.read(200_000).decode('utf-8', 'replace')))
+        if b:
+            out.update(b)
+            log_balance(out)
+            rs = out.pop('relaySpent', None)
+            out['spent'] = dict(rs, src='relay') if rs else balance_spent(host, out.get('unit'))
+        else:
+            out['error'] = '返回里没有余额字段'
+    except Exception as e:
+        code = getattr(e, 'code', None)
+        reason = getattr(e, 'reason', None)
+        out['error'] = f'HTTP {code}' if code else ('证书验证失败' if 'CERTIFICATE' in str(reason) else type(e).__name__)
+        log('Codex 余额：查询失败', host, out['error'])
+    with _lock:
+        _codex_bal.clear()
+        _codex_bal.update(out)
+
+
+def balance_log_path():
+    return os.path.join(data_dir(), 'codex-balance.jsonl')
+
+
+def log_balance(rec):
+    """按余额变化算实际扣费——每次查到余额记一行，相邻两次下降算扣费，上升当充值（不算）。"""
+    p = balance_log_path()
+    line = json.dumps({'ts': rec['ts'], 'host': rec.get('host'), 'remaining': rec['remaining'], 'unit': rec.get('unit')}) + '\n'
+    with _lock:
+        try:
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            cut = now_ms() - BAL_KEEP_DAYS * 86400_000
+            rows = read_balance_log()
+            if rows and rows[0]['ts'] < cut:  # 有过期的才重写，平时只追加
+                keep = [r for r in rows if r['ts'] >= cut]
+                tmp = f'{p}.{os.getpid()}.{threading.get_ident()}.tmp'
+                with open(tmp, 'w', encoding='utf-8') as f:
+                    f.writelines(json.dumps(r) + '\n' for r in keep)
+                    f.write(line)
+                os.replace(tmp, p)
+            else:
+                with open(p, 'a', encoding='utf-8') as f:
+                    f.write(line)
+        except Exception as e:
+            log('Codex 余额：记录失败', repr(e))
+
+
+def read_balance_log():
+    out = []
+    try:
+        with open(balance_log_path(), encoding='utf-8') as f:
+            for ln in f:
+                try:
+                    r = json.loads(ln)
+                    if isinstance(r.get('ts'), (int, float)) and isinstance(r.get('remaining'), (int, float)):
+                        out.append(r)
+                except ValueError:
+                    pass
+    except OSError:
+        pass
+    out.sort(key=lambda r: r['ts'])
+    return out
+
+
+def spent_since(rows, since_ms, host, unit):
+    """since_ms 之后（含跨过 since_ms 的那一段）同一服务、同一单位的余额下降之和；上升（充值）不算。"""
+    rows = [r for r in rows if r.get('host') == host and (r.get('unit') or 'USD') == (unit or 'USD')]
+    total, prev = 0.0, None
+    for r in rows:
+        if prev is not None and r['ts'] > since_ms:
+            d = prev['remaining'] - r['remaining']
+            if d > 0:
+                total += d
+        prev = r
+    return round(total, 4)
+
+
+def balance_spent(host, unit):
+    rows = read_balance_log()
+    mine = [r for r in rows if r.get('host') == host and (r.get('unit') or 'USD') == (unit or 'USD')]
+    if len(mine) < 2:
+        return {'since': mine[0]['ts'] if mine else None}
+    now = now_ms()
+    return {'since': mine[0]['ts'], 'day': spent_since(rows, now - 86400_000, host, unit),
+            'week': spent_since(rows, now - 7 * 86400_000, host, unit)}
+
+
+def codex_balance_out():
+    """给界面的余额（不含令牌）；设置关了或没查过返回 None。"""
+    if not balance_enabled():
+        return None
+    with _lock:
+        return dict(_codex_bal) if _codex_bal else None
+
+
 def refresh_codex():
     """Codex 进程在：用它读（prov_codex.CodexAdapter.read_quota，写 data/quota-codex.json）；
     不在：临时起一个 codex app-server，只做 initialize＋config/read＋account/rateLimits/read，然后关掉。
     临时进程不登记到适配器（不算进 prov-busy 的进程和 restart_when_idle 的忙闲判断），单独进程组，结束时整组收掉。"""
+    try:
+        refresh_codex_balance()
+    except Exception as e:
+        log('Codex 余额：出错', repr(e))
     a = codex_adapter()
     if a is None:
         return
@@ -594,34 +920,12 @@ def sort_agy(ws):
                                      KIND_ORDER.get(w.get('kind'), 9)))
 
 
-def refresh_agy():
-    """agy -p "/quota" --output-format json：命令行默认数据目录（不带 --app-data-dir，不碰 antigravity-cwb），只读、不开回合、不耗额度。
-    有超时（30 秒，T3 同值），单独进程组，超时整组结束。结果写 data/quota-agy.json。"""
-    exe = agy_bin()
-    prev = read_json(agy_file())
-    prev = prev if isinstance(prev, dict) and prev.get('id') == 'agy' else None
-    p = empty_p('agy', 'cli')
-    p['ts'] = now_ms()
-    if not exe:
-        p['unavailable'] = {'reason': 'none', 'text': '没有安装 Antigravity'}
-        write_json(agy_file(), dict(keep_last_good(p, prev), v=1))
-        return
-    cwd = os.path.join(run_dir(), 'quota-agy-cwd')
-    os.makedirs(cwd, exist_ok=True)
-    env = dict(NS.get('LOGIN_ENV') or os.environ)
-    if not env.get('PATH'):
-        env['PATH'] = os.environ.get('PATH', '/usr/bin:/bin')
-    out, code, err = '', None, ''
-    try:
-        kw = ({'creationflags': getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0) | getattr(subprocess, 'CREATE_NO_WINDOW', 0)}
-              if os.name == 'nt' else {'start_new_session': True})
-        proc = subprocess.Popen([exe, '-p', '/quota', '--output-format', 'json'], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kw)
-    except OSError as e:
-        p['unavailable'] = {'reason': 'probeFailed', 'text': 'Antigravity 命令运行不了'}
-        log('agy 额度：起不来', repr(e))
-        write_json(agy_file(), dict(keep_last_good(p, prev), v=1))
-        return
+def _run_agy_cmd(argv, cwd, env):
+    kw = ({'creationflags': getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0) | getattr(subprocess, 'CREATE_NO_WINDOW', 0)}
+          if os.name == 'nt' else {'start_new_session': True})
+    proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kw)
+    out, err, code = '', '', None
     try:
         o, e = proc.communicate(timeout=AGY_TIMEOUT)
         out, err, code = o.decode('utf-8', 'replace'), e.decode('utf-8', 'replace'), proc.returncode
@@ -647,14 +951,51 @@ def refresh_agy():
                 os.killpg(proc.pid, signal.SIGKILL)  # 整组收掉，不留进程（组长已退出时组号可能空了，忽略）
         except OSError:
             pass
+    return out, err, code
+
+
+def refresh_agy():
+    """agy usage --output-format json：命令行默认数据目录（不带 --app-data-dir，不碰 antigravity-cwb），只读、不开回合、不耗额度。
+    旧版 agy 不支持 usage 子命令时回退到 `-p /quota --output-format json`。
+    有超时（30 秒，T3 同值），单独进程组，超时整组结束。结果写 data/quota-agy.json。"""
+    exe = agy_bin()
+    prev = read_json(agy_file())
+    prev = prev if isinstance(prev, dict) and prev.get('id') == 'agy' else None
+    p = empty_p('agy', 'cli')
+    p['ts'] = now_ms()
+    if not exe:
+        p['unavailable'] = {'reason': 'none', 'text': '没有安装 Antigravity'}
+        write_json(agy_file(), dict(keep_last_good(p, prev), v=1))
+        return
+    cwd = os.path.join(run_dir(), 'quota-agy-cwd')
+    os.makedirs(cwd, exist_ok=True)
+    env = dict(NS.get('LOGIN_ENV') or os.environ)
+    if not env.get('PATH'):
+        env['PATH'] = os.environ.get('PATH', '/usr/bin:/bin')
+    try:
+        out, err, code = _run_agy_cmd([exe, 'usage', '--output-format', 'json'], cwd, env)
+        if isinstance(code, int) and code != 0 and 'unknown command' in (err + '\n' + out).lower():
+            out, err, code = _run_agy_cmd([exe, '-p', '/quota', '--output-format', 'json'], cwd, env)
+    except OSError as e:
+        p['unavailable'] = {'reason': 'probeFailed', 'text': 'Antigravity 命令运行不了'}
+        log('agy 额度：起不来', repr(e))
+        write_json(agy_file(), dict(keep_last_good(p, prev), v=1))
+        return
     if code == 'timeout':
         p['unavailable'] = {'reason': 'probeFailed', 'text': 'Antigravity 没有及时返回额度'}
         log('agy 额度：超时', AGY_TIMEOUT)
     elif code != 0:
-        # 用 API key 登录时 /quota 不可用（退出码 2）：T3 记 unsupported
-        p['unavailable'] = ({'reason': 'unsupported', 'text': '这种登录方式没有额度'} if code == 2
-                            else {'reason': 'probeFailed', 'text': '这次没读到 Antigravity 额度'})
-        log('agy 额度：退出码', code, (err or out)[-300:])
+        detail = (err + '\n' + out).lower()
+        if 'not eligible for antigravity' in detail or 'verify your account' in detail:
+            p['unavailable'] = {'reason': 'verificationRequired',
+                                'text': '当前账号需要浏览器验证；在终端运行 agy usage 按提示验证后刷新，或切换账号'}
+        elif 'not signed in' in detail or 'authentication required' in detail:
+            p['unavailable'] = {'reason': 'signedOut', 'text': 'Antigravity 还没登录，请先登录后刷新额度'}
+        else:
+            p['unavailable'] = ({'reason': 'unsupported', 'text': '这种登录方式没有额度'} if code == 2
+                                else {'reason': 'probeFailed', 'text': '这次没读到 Antigravity 额度'})
+        # 错误输出可能带一次性的 Google 验证链接，不将其写入日志。
+        log('agy 额度：退出码', code, p['unavailable']['reason'])
     else:
         try:
             d = json.loads(out.strip().splitlines()[-1] if out.strip() else '{}')
@@ -663,7 +1004,8 @@ def refresh_agy():
                 d = json.loads(out)
             except Exception:
                 d = {}
-        data = ((d.get('command') or {}).get('data')) if isinstance(d, dict) else None
+        command = d.get('command') if isinstance(d, dict) else None
+        data = command.get('data') if isinstance(command, dict) else d
         ws = agy_windows(data or {}, p['ts']) if isinstance(data, dict) else []
         if ws:
             p.update(ok=True, windows=ws)
@@ -786,7 +1128,8 @@ def push(force=False):
         # 复核 REVIEW-U 第 2 条：指纹去掉按当前时间算的 elapsed（每个节拍都变），额度没变就不推、页面不重画；节奏档位变了照推
         sig = json.dumps([[p.get('ts'), p.get('ok'), [{k: v for k, v in w.items() if k != 'elapsed'} if isinstance(w, dict) else w
                                                      for w in (p.get('windows') or [])],
-                           p.get('unavailable'), p.get('checking')] for p in ps], sort_keys=True, default=str)
+                           p.get('unavailable'), p.get('checking'),
+                           {k: v for k, v in (p.get('balance') or {}).items() if k != 'ts'}] for p in ps], sort_keys=True, default=str)
         if not force and _sig.get('all') == sig:
             return
         _sig['all'] = sig
@@ -818,16 +1161,20 @@ def check_alerts(ps=None, now=None):
     ps = ps if ps is not None else [with_pace(_load(pid), now) for pid in PIDS]
     sent = read_json(alerts_path()) or {}
     sent = {k: v for k, v in sent.items() if isinstance(v, (int, float)) and (v == 0 or v > now - 86400000)}
-    out = []
+    out, changed = [], False
     for p in ps:
         for w in _live_windows(p, now):
             used = float(w.get('usedPercent') or 0)
             left = 100 - used
             fast = w.get('pace') == 'fast' or pace_of(w, now) == 'fast'
-            if not (used >= ALERT_USED or (fast and left < ALERT_FAST_LEFT)):
-                continue
             r = w.get('resetsAt') or 0
             key = f"{p['id']}:{w.get('id')}:{r // 60000 if r else 'na'}"
+            if not (used >= ALERT_USED or (fast and left < ALERT_FAST_LEFT)):
+                # 没有重置时间的窗口（如中转套餐的“每月”）键里没有周期，提醒过一次就永远不再提醒；
+                # 用量回到提醒线以下说明已经重置过了，清掉记录，下个周期再超线还会提醒
+                if not r and sent.pop(key, None) is not None:
+                    changed = True
+                continue
             if key in sent:
                 continue
             sent[key] = r or 0
@@ -837,7 +1184,7 @@ def check_alerts(ps=None, now=None):
             if used < ALERT_USED:
                 text += '（用得偏快）'
             out.append({'type': 'notify', 'title': '额度提醒', 'text': text, 'sid': ''})
-    if out:
+    if out or changed:
         write_json(alerts_path(), sent)
         for ev in out:
             try:

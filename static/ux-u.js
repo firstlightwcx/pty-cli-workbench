@@ -238,6 +238,8 @@ function paceIcon(pace) {
   const [label, ic] = PACE[pace];
   return `<span class="uu-pace" data-pace="${pace}" role="img" aria-label="${esc(label)}" data-uutip="${esc(label)}">${ic}</span>`;
 }
+// 中转套餐窗口的金额“$已用 / $上限”，放在右侧说明里（拼进窗口名会把名字列撑出去、压到进度条上）
+const usdAmt = w => (w.limitUsd != null ? `$${(+w.usedUsd || 0).toFixed(2)} / $${+w.limitUsd}` : '');
 function windowRow(w, now) {
   const rem = remainingPercent(w), tl = paceRemainingPercent(w, now), pace = paceOf(w, now), rin = formatResetsIn(w, now);
   const r = resetMillis(w), at = r ? formatUpcoming(r, now) : null, label = String(w.label || w.id || '');
@@ -251,8 +253,45 @@ function windowRow(w, now) {
     `<div class="uu-bar" role="img" tabindex="0" aria-label="${esc(summary)}" data-uutip="${esc(tip)}">` +
       `<div class="uu-gap"${pm ? ` style="${pm.gap}"` : ''}><i class="trk"></i>${rem > 0 ? `<i class="fill" style="width:${rem}%"></i>` : ''}</div>` +
       (pm ? `<span class="uu-tick" data-tl="${tl}" style="${pm.tick}"></span>` : '') + '</div>' +
-    `<span class="uu-wr">${pace ? paceIcon(pace) : ''}<span class="uu-reset">${esc(rin || '')}</span></span></div>`;
+    `<span class="uu-wr">${pace ? paceIcon(pace) : ''}<span class="uu-reset">${esc([usdAmt(w), rin].filter(Boolean).join(' · '))}</span></span></div>`;
 }
+/* Codex 用第三方服务（API Key，不是 ChatGPT 登录）时没有额度窗口；可以打开“查询余额”，
+   后台读 Codex 配置里的令牌请求 {服务}/v1/usage（设置 prefs.codexBalance，默认关，见 quota_hub.refresh_codex_balance） */
+function whyText(p) {
+  if (p.thirdParty && p.unavailable && p.unavailable.reason === 'unsupported') return `使用第三方服务 ${p.thirdParty}，没有订阅额度窗口`;
+  return (p.unavailable && p.unavailable.text) || '无法读取限额。';
+}
+const money = (v, unit) => { const n = Number(v); const t = isFinite(n) ? n.toFixed(Math.abs(n) >= 1000 ? 0 : 2) : String(v); return /^usd$/i.test(unit || 'USD') ? '$' + t : t + ' ' + unit; };
+function balHtml(p) {
+  const b = p.balance, host = p.thirdParty || (b && b.host) || '';
+  if (b) {
+    if (b.error) return `<div class="uu-bal err"><span class="l">余额查询失败</span><span class="m">${esc(host)} · ${esc(b.error)}</span><button type="button" class="link" data-qa="bal-off">关闭</button></div>`;
+    const sp = b.spent || {}, md = t => { const d = new Date(t); return `${d.getMonth() + 1}-${d.getDate()}`; };
+    const relaySp = sp.src === 'relay'
+      ? `<div class="uu-bal-sp">实际花费：${[['day', '今天'], ['week', '本周'], ['month', '本月']].filter(([k]) => sp[k] != null)
+          .map(([k, t]) => `${t} <b>${esc(money(sp[k], b.unit))}</b>`).join(' · ')}<span class="m">中转平台统计</span></div>` : '';
+    const spent = relaySp || (sp.week != null
+      ? `<div class="uu-bal-sp">实际扣费：近 24 小时 <b>${esc(money(sp.day, b.unit))}</b> · 近 7 天 <b>${esc(money(sp.week, b.unit))}</b>` +
+        `<span class="m">按余额变化算，${esc(md(sp.since))} 起有记录；充值不计入</span></div>`
+      : '<div class="uu-bal-sp"><span class="m">实际扣费：从现在开始记录余额，过一阵子才有数字</span></div>');
+    return `<div class="uu-bal"><span class="l">${b.plan ? esc(b.plan) + ' · 剩余' : '余额'}</span><b>${esc(money(b.remaining, b.unit))}</b>${b.active ? '' : '<span class="uu-bal-x">账户未启用</span>'}` +
+      `<span class="m">${esc(host)}${b.ts ? ' · 更新于 ' + hm(b.ts) : ''}</span><button type="button" class="link" data-qa="bal-off">关闭</button></div>` + spent;
+  }
+  if (p.thirdParty && p.unavailable && p.unavailable.reason === 'unsupported')
+    return `<div class="uu-bal off"><button type="button" class="link" data-qa="bal-on">查询余额</button>` +
+      `<span class="m">会读 Codex 配置里的令牌，请求 ${esc(host)}/v1/usage</span></div>`;
+  return '';
+}
+document.addEventListener('click', async e => {
+  const btn = e.target && e.target.closest ? e.target.closest('[data-qa=bal-on],[data-qa=bal-off]') : null;
+  if (!btn) return;
+  const on = btn.dataset.qa === 'bal-on';
+  btn.disabled = true;
+  try { await api('prefs', {set: {codexBalance: on}}); } catch (err) { btn.disabled = false; return; }
+  const c = QS.map.codex;
+  if (c && !on) { delete c.balance; drawQuota(); }
+  else if (btn.isConnected) btn.textContent = '查询中…';
+});
 function qcard(p, now) {
   const id = p.id, live0 = Array.isArray(p.windows) ? p.windows : [];
   const lg = p.lastGood && Array.isArray(p.lastGood.windows) ? p.lastGood : null;
@@ -269,12 +308,13 @@ function qcard(p, now) {
     (plan ? `<span class="uu-plan" data-uutip="套餐">${esc(plan.charAt(0).toUpperCase() + plan.slice(1))}</span>` : '') +
     `<span class="grow"></span><span class="uu-qm">${meta.join('')}</span></div>`;
   if (p.viaProxy) h += '<div class="uu-proxy">账号额度，和实际用量可能不符</div>';
-  if (off) h += `<div class="uu-why">${esc((p.unavailable && p.unavailable.text) || '无法读取限额。')}</div>`;
+  if (off) h += `<div class="uu-why">${esc(whyText(p))}</div>`;
   else if (!ws.length) h += '<div class="uu-why">没有报告限额。</div>';
   // T3 ComposerUsageLimits：某个窗口用完时，“{provider} 用量已用完 · {time} 重置”
   const out = !off && ws.find(w => remainingPercent(w) <= 0 && (resetMillis(w) || 0) > now);
   if (out) h += `<div class="uu-out">${esc(plabel(id, p.label))} 用量已用完 · ${esc(formatUpcoming(resetMillis(out), now))} 重置</div>`;
   if (ws.length) h += `<div class="uu-ws">${ws.map(w => windowRow(w, now)).join('')}</div>`;
+  h += balHtml(p);  // 中转余额、套餐花费（有没有额度窗口都显示）
   const ex = [];
   const cr = p.credits;
   if (cr && typeof cr === 'object') {
@@ -324,7 +364,7 @@ function oldRow(w, now) {
   const room = hr === null ? '' : hr >= 0 ? `余裕 ${hr}` : '<span class="no">无余裕</span>';
   const label = String(w.label || w.id || '');
   return `<div class="sj-q ${lvl}" data-k="${esc(w.id || label)}"><span class="sj-qn" title="${esc(label)}">${esc(label)}</span><span class="sj-qbar"><i style="width:${rem}%"></i></span>` +
-    `<b class="sj-qu">剩余 ${rem}%</b><span class="sj-qm">${[reset ? esc(reset) : '', room].filter(Boolean).join(' · ')}</span></div>`;
+    `<b class="sj-qu">剩余 ${rem}%</b><span class="sj-qm">${[esc(usdAmt(w)), reset ? esc(reset) : '', room].filter(Boolean).join(' · ')}</span></div>`;
 }
 function oldQcard(p, now) {
   const id = p.id, live0 = Array.isArray(p.windows) ? p.windows : [];
@@ -337,9 +377,9 @@ function oldQcard(p, now) {
   let h = `<div class="sj-qcard uu-qold${wide ? ' uu-qwide' : ''}" data-p="${esc(id)}"><div class="sj-qh">${esc(plabel(id, p.label))}` +
     (plan ? `<em class="uu-qplan">${esc(plan.charAt(0).toUpperCase() + plan.slice(1))}</em>` : '') +
     `<span${(off && ws.length) || p.stale ? ' class="stale"' : ''}>${esc(upd)}</span></div>`;
-  if (off) h += `<div class="sj-qnone sj-qerr">${esc((p.unavailable && p.unavailable.text) || '无法读取限额。')}</div>`;
+  if (off) h += `<div class="sj-qnone sj-qerr">${esc(whyText(p))}</div>`;
   else if (!ws.length) h += '<div class="sj-dim sj-qnone">没有报告限额。</div>';
-  h += ws.map(w => oldRow(w, now)).join('');
+  h += ws.map(w => oldRow(w, now)).join('') + balHtml(p);
   const ex = [];
   if (p.viaProxy) ex.push('账号额度，和实际用量可能不符');
   const cr = p.credits;

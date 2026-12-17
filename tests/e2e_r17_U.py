@@ -794,7 +794,7 @@ def _leftovers(tmp):
         f = l.strip().split(None, 1)
         if len(f) < 2 or int(f[0]) in me or f[1].startswith(('/bin/zsh -c', '/bin/bash -c', 'zsh -c', 'bash -c')) or 'e2e_r17_U' in f[1]:
             continue
-        if tmp in f[1] or 'tests/fakecodex.py app-server' in f[1] or 'tests/fakeagy -p' in f[1]:
+        if tmp in f[1] or 'tests/fakecodex.py app-server' in f[1] or 'tests/fakeagy usage' in f[1]:
             res.append(l)
     return res
 
@@ -824,7 +824,8 @@ def main():
     open(cxhome + '/auth.json', 'w').write('{}')
     run = os.path.join(ROOT, '.run')
     os.makedirs(run, exist_ok=True)
-    py = os.path.join(ROOT, '.venv/bin/python')
+    _vpy = os.path.join(ROOT, '.venv/bin/python')
+    py = _vpy if os.path.exists(_vpy) else sys.executable
     env = dict(os.environ, HOME=home, CWB_PORT=str(PORT), CWB_TITLE_DELAY='99999', CWB_DATA_DIR=data, CWB_QUOTA_NO_LOOP='1',
                CWB_AGY_BIN=os.path.join(HERE, 'fakeagy'), CWB_CODEX_HOME=cxhome,
                CWB_CODEX_CMD=json.dumps([py, '-I', os.path.join(HERE, 'fakecodex.py'), 'app-server']))
