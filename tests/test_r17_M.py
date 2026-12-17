@@ -629,7 +629,10 @@ def t_hook_wait():
           '服务重启期间连不上：重试等新服务，拿到结果以退出码 2 交回（stderr 是交回内容）')
     check(seen[0] == 'stale' and 'good' in seen, '401 时重读令牌文件')
     check(acks == [len(seen)], '拿到交回内容先回报 /hook/task-ack，再写 stderr')
-    p = subprocess.run([os.path.join(ROOT, '.venv/bin/python'), '-I', os.path.join(ROOT, 'hook.py'), 'wait-task'], input='{}',
+    py = os.path.join(ROOT, '.venv/bin/python')
+    if not os.path.exists(py):
+        py = sys.executable
+    p = subprocess.run([py, '-I', os.path.join(ROOT, 'hook.py'), 'wait-task'], input='{}',
                        capture_output=True, text=True, env={'PATH': os.environ['PATH']}, timeout=20)
     check(p.returncode == 0 and not p.stderr, '没有 CWB_PORT（不是工作台启动的 CLI）：hook.py wait-task 直接退出 0')
 
@@ -961,7 +964,7 @@ def _review_fixes():
     try:
         p = CB.codex_thread(c, {'threadId': 'x'})
         di = p.get('developerInstructions') or ''
-        check(di.startswith('USER-DEV-MARK-123') and 'Claude Workbench orchestration' in di, 'Codex：用户的 developer_instructions 在前，编排说明接在后面（复核 M-3）')
+        check(di.startswith('USER-DEV-MARK-123') and 'orchestration (cwb)' in di, 'Codex：用户的 developer_instructions 在前，编排说明接在后面（复核 M-3）')
         p2 = CB.codex_thread(c, {'developerInstructions': 'P-LINE'})
         check(p2['developerInstructions'].startswith('P-LINE\n\n'), '参数里已有 developerInstructions：同样接在后面')
     finally:

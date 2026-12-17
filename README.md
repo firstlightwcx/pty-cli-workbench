@@ -149,8 +149,9 @@ flowchart LR
 
 ### 1. 三家官方 CLI 统一管理（Claude / Codex / Antigravity）
 
-- **首页一键切换**：新建对话时直接切换 **Claude**、**Codex**、**Antigravity**，同一项目文件夹下三家历史对话按时间混排、统一全文搜索，左栏与顶栏清晰标注所属 CLI 图标。
-- **完整交互能力对齐**：三家均支持流式正文、思考摘要、工具调用卡（命令/读文件/改文件 Diff/搜索/计划清单）、授权确认卡（含「拒绝并说明修改意见」）、图片附件、停止、排队与立即发送、改名、置顶、归档与可撤销删除。
+- **首页一键切换**：新建对话时直接切换 **Claude**、**Codex**、**Antigravity**，同一项目文件夹下三家历史对话按时间混排、统一全文搜索，左栏与顶栏清晰标注所属 CLI 图标；首页切换按钮旁实时展示各家剩余额度角标。
+- **接入本机历史（`local_history.py`）**：自动读取 Claude 的 `~/.claude/projects`（及 `CLAUDE_CONFIG_DIR`）与 Codex 的 `sessions` / `archived_sessions`（支持 `.jsonl` 与 `.jsonl.zst`），按工作目录归类、原生线程 ID 去重并过滤内部子代理；打开时才惰性读取正文，续接时自动保留来源配置目录（默认 `~/.claude` 不注入 `CLAUDE_CONFIG_DIR`）。
+- **完整交互能力对齐**：三家均支持流式正文（按需即时唤醒推送）、思考摘要、工具调用卡（命令/读文件/改文件 Diff/搜索/计划清单）、授权确认卡（含「拒绝并说明修改意见」）、图片附件、停止、排队与立即发送（Antigravity 支持回复中实时插话与合并排队续发）、改名、置顶、归档与可撤销删除；支持按提供方设置新对话默认权限，并在设置页直接查看与切换 Antigravity 账号（`agy_acct.py`）。
 - **各自原生配置隔离**：输入栏的模型、思考强度、权限档自动切换为对应 CLI 的真实选项列表（Codex 读 `model/list` 与五档权限，Antigravity 读会话 `configOptions`），按对话保存、不污染全局设置。
 - **Antigravity 休眠/断网自动恢复（`prov_acp.py`）**：针对笔记本休眠唤醒或代理重连时 `agy` 静默刷新令牌超时误报「未登录」的痛点，内置对 `oauth2.googleapis.com` 的 TLS 握手探测（最长等待 45s）与自动重试（最多 2 次），网络恢复即无缝续跑，无需切回终端重跑 `agy`。
 - **三家子代理统一进右栏「任务」页（`prov_agents.py`）**：
@@ -203,8 +204,9 @@ sequenceDiagram
 
 ### 2. 极致的对话阅读、侧栏降噪与防丢体验
 
-- **跨项目「待处理」队列 & 顶栏提醒条（`ux-q.js`）**：侧栏顶部吸顶卡片跨所有项目汇总「等你确认」和「跑完未读」对话，不再挨个展开项目找红点；查看其他对话时顶栏下方出现「另外 N 个对话在等你 · 去处理 →」提示条。
-- **扁平降噪侧栏 & 多设备已读同步（`side-calm.css` / `marks`）**：项目树收敛为清晰的「项目 → 对话」两层 + 可折叠「更早」，项目行收起时也显示待处理/进行中/总数摘要；色彩克制，只把强调色留给「需要你」和「正在跑」；已读时间 `seen_at` 持久化在后台并通过 SSE 实时广播，电脑与手机远程 PWA 之间自动同步。
+- **侧栏「按状态 / 按项目」双视图与稍后提醒（`ux-q.js`）**：默认「按状态」视图跨项目汇总为 **进行中 / 最近 / 稍后** 三段——需要你处理的对话（等确认、未发出、已中断、已完成未读、到点提醒）固定位次不跳动并用强调色标出，中断行可直接后台点「继续」无需切屏；支持 `⌥⇧↓` / `⌥⇧↑` 轮巡下一条需要你的对话、`⌘[` 返回上一对话，以及右键设稍后提醒（有新回复自动提前回来）。
+- **未读定位线 & KaTeX 公式渲染**：打开未读对话时自动在离开后的首条新内容前插入「以下是你离开后的新内容」分隔线并滚动定位；内置离线 **KaTeX 0.16.11** 渲染行内/独立数学公式（`$…$` / `$$…$$` / `\(...\)` / `\[...\]`），并修复中文标点紧邻 `**` 导致加粗失效的问题。
+- **扁平降噪侧栏、休眠扣时与多设备已读同步（`side-calm.css` / `sleeps.py` / `marks`）**：项目树拉开项目与对话视觉层级，收敛为「项目 → 对话」两层 + 可折叠「更早」；系统休眠唤醒自动校准计时（`sleeps.py` 跨平台扣除电脑休眠时长）；已读时间 `seen_at` 持久化在后台并通过 SSE 实时广播，电脑与手机远程 PWA 之间自动同步。
 - **过程自动折叠**：已结束的每一轮回复，自动将思考、工具调用与中间叙述折叠为一行 **`执行了 N 步 · 用时 X`**，最终结论直接呈现；跳转目标位于折叠内时自动展开；支持全局「展开全部 / 收起全部」。
 - **工具可视化增强**：为读文件、改/写文件、命令、搜索、网页、子代理等工具配专属类型图标，并在 Edit / MultiEdit / Write 标题后显示精确的 **`+12 −3`** 行数统计（基于后端完整输入计算）。
 - **提问刻度轨 & 极速导航**：滚动条旁常驻提问刻度轨（悬停预览提问、点击秒跳），支持 `⌥↑` / `⌥↓` 在历史提问间直接跳转；长会话按 300 条分页加载且保持滚动位置不跳动。
@@ -217,7 +219,7 @@ sequenceDiagram
 
 ### 3. 代码审阅、按轮回退与自由分叉
 
-- **三档 Git 审阅面板**：支持按 **「这一轮 / 整个对话 / 未提交」** 三档查看改动，支持 **行内字符级 Diff 高亮**；点击差异行直接写审阅批注并一键整理发给模型；支持勾选提交、让 Claude 自动写提交信息、确认后推送与发起 GitHub PR。
+- **三档 Git 审阅 & 项目多仓库发现（`ux-git.js`）**：展开项目自动发现项目根与子级 Git 仓库（含 worktree，支持手动添加深层仓库），左侧实时显示分支、同步与冲突摘要，无需打开对话即可直接审阅任意仓库；审阅面板支持按 **「这一轮 / 整个对话 / 未提交」** 三档切换、按冲突 / 已暂存 / 未暂存 / 未跟踪分组、兼容无提交空仓库与分离 HEAD、支持 **行内字符级 Diff 高亮**；点击差异行直接写审阅批注，点击「让 Claude 提交」自动路由至所属项目或对应 worktree 对话，支持勾选提交、确认后推送与发起 GitHub PR。
 - **每轮代码回退（`checkpoints.py`）**：每轮结束行展示「改动 N 个文件 +a −b」。基于官方 CLI 自己保存的 `file-history` 改前快照，**哪怕不是 Git 仓库**，悬停任意用户提问即可预览并一键将代码恢复到该消息发出之前（10 秒内可撤销）。
 - **任意轮次分叉 & 独立工作树**：
   - 支持在历史任意一轮点击 **「从这里分叉」**（沿 `parentUuid` 链精准截取会话并续接）或 **「分叉并回退代码」**，原对话丝毫不受影响；
@@ -244,9 +246,9 @@ sequenceDiagram
 
 - **三家额度监控与节奏预警**：
   - **Claude**：读取状态行写入的 `~/.claude/.crs-quota.json`（5 小时 / 周窗口）；
-  - **Codex**：通过 `codex app-server` 读取 `account/rateLimits/read`；
-  - **Antigravity**：通过 `agy -p "/quota" --output-format json` 读取多组窗口；
-  - 计算匀速参考刻度与消耗节奏（超前 ≥5% 标偏快、滞后 ≥5% 标偏慢），任一窗口已用 ≥80% 或节奏偏快且剩余 <30% 时主动发送系统预警。
+  - **Codex**：通过 `codex app-server` 读取 `account/rateLimits/read`，并支持读取兼容第三方中转站余额与套餐窗口（含余额扣费历史）；
+  - **Antigravity**：优先调用新版 `agy usage --json`（旧版自动回退 `agy -p "/quota" --output-format json`）读取多组窗口；
+  - 计算匀速参考刻度与消耗节奏（超前 ≥5% 标偏快、滞后 ≥5% 标偏慢），任一窗口已用 ≥80% 或节奏偏快且剩余 <30% 时主动发送系统预警，降回安全水位后自动重新布防。
 - **用量、官方 API 费用估算与范围切换**：
   - **Claude** 支持一键切换 **「全部客户端（含终端 / VS Code）/ 只看工作台」**；
   - **Codex & Antigravity** 内置官方 API 价表（[`prices_p.py`](./prices_p.py)，支持 OpenAI Standard / Fast / Ultrafast 与长上下文分档、Google Gemini 阶梯价），未在价表中的模型不凑数估价；
@@ -266,11 +268,11 @@ python3 bin/cwb.py open /path/to/file.py --line 128
 # 让工作台右栏“网页预览”打开本地开发服务器
 python3 bin/cwb.py web http://127.0.0.1:5173
 
-# 驱动原生 macOS 外壳在离屏 WKWebView 渲染页面并截成 PNG（供 Claude 自己 Read 看图自查 UI）
+# 驱动原生 macOS 外壳在离屏 WKWebView 渲染页面并截成 PNG（无原生壳或 Windows 下自动回退无头 Chrome / Edge / Brave 截图）
 python3 bin/cwb.py shot http://127.0.0.1:5173 --size 1280x800
 ```
 
-- 严格限定只作用于发起命令的当前会话（非当前打开对话仅弹非打断提示条，用户点击才打开），通过环境变量 `CWB_PORT`、`CWB_TOKEN`、`CWB_SID`、`CWB_GEN` 鉴权。
+- 严格限定只作用于发起命令的当前会话（非当前打开对话仅弹非打断提示条，用户点击才打开），通过环境变量 `CWB_PORT`、`CWB_TOKEN`、`CWB_SID`、`CWB_GEN` 鉴权，并通过 `CWB_DIR` 自动定位工作台脚本目录。
 
 ---
 
@@ -294,6 +296,8 @@ python3 bin/cwb.py shot http://127.0.0.1:5173 --size 1280x800
 | `⌘⇧F` | 右栏项目全文搜索（`rg` / `git grep`） |
 | `⌘F` | 当前对话内查找（支持跨分页搜索更早内容） |
 | `⌘B` | 收起 / 展开左侧边栏 |
+| `⌥⇧↓` / `⌥⇧↑` | 跳转到下一个 / 上一个「需要你」的对话 |
+| `⌘[` | 回到上一个对话 |
 | `⌘;` | 打开 / 切换右侧「旁问」标签 |
 | `⌥↑` / `⌥↓` | 在当前对话的历次「我的提问」之间快速跳转 |
 | `Enter` / `Shift+Enter` | 发送消息 / 换行 |
@@ -333,7 +337,7 @@ git clone https://github.com/firstlightwcx/pty-cli-workbench.git
 cd pty-cli-workbench
 
 # 2. 一键安装：创建 .venv、安装唯一依赖 pyte、编译 macOS 原生 App 到 ~/Applications/风洞三叶.app
-chmod +x install.sh start.sh stop.sh native/build.sh
+chmod +x install.sh start.sh stop.sh restart.sh native/build.sh
 ./install.sh
 
 # 3. 启动工作台
@@ -368,7 +372,11 @@ start.bat
 # 停止后台服务与所有工作台托管的 PTY 进程
 ./stop.sh
 
-# 修改后端/前端后不停 Claude 对话热重启服务（由 ptyd.py 保持 PTY 在线）
+# 安全重启后台（默认不中断正在回复的对话；加 --now 立即热重启，由 ptyd.py 保持 PTY 在线）
+./restart.sh
+./restart.sh --now
+
+# 或直接调用热重启脚本
 .venv/bin/python -I restart_when_idle.py --server-now
 
 # 单独重新编译 macOS 原生 App（支持 CWB_ARCH=arm64 或 CWB_ARCH=x86_64）
@@ -401,8 +409,8 @@ start.bat
 | [`server.py`](./server.py) | 主后台服务（仅监听 `127.0.0.1`）：登录环境净化、会话记录解析、官方 Hooks 桥接、请求头自检、SSE 事件总线 |
 | [`hook.py`](./hook.py) / [`hook_wait.py`](./hook_wait.py) | 官方 CLI Hooks 桥接（授权请求、轮次结束、错误识别、多智能体异步唤醒 `asyncRewake`） |
 | [`collab.py`](./collab.py) | 多智能体协作编排器（本机 `/mcp`、跨家委派、并发/额度护栏、一键跨家代码复核） |
-| [`providers.py`](./providers.py) / [`prov_codex.py`](./prov_codex.py) / [`prov_acp.py`](./prov_acp.py) / [`prov_agents.py`](./prov_agents.py) | Codex (`app-server`) 与 Antigravity (`agy acp`) 官方 CLI 协议接入、自动重连与子代理读取 |
-| [`quota_hub.py`](./quota_hub.py) / [`usage.py`](./usage.py) / [`usage_p.py`](./usage_p.py) | 三家额度监控、节奏预警、Token/缓存/速度统计及本机请求头抓包自检 `CaptureGateway` |
+| [`providers.py`](./providers.py) / [`prov_codex.py`](./prov_codex.py) / [`prov_acp.py`](./prov_acp.py) / [`prov_agents.py`](./prov_agents.py) / [`local_history.py`](./local_history.py) / [`agy_acct.py`](./agy_acct.py) | Codex (`app-server`) 与 Antigravity (`agy acp`) 协议接入、本机历史惰性导入、账号管理、自动重连与子代理读取 |
+| [`quota_hub.py`](./quota_hub.py) / [`usage.py`](./usage.py) / [`usage_p.py`](./usage_p.py) / [`prices_p.py`](./prices_p.py) / [`sleeps.py`](./sleeps.py) | 三家额度监控（含 Codex 中转余额）、官方价表、休眠扣时、节奏预警、用量速度统计及请求头抓包自检 `CaptureGateway` |
 | [`checkpoints.py`](./checkpoints.py) | 每轮文件改动统计、基于原生快照的代码回退与任意轮次分叉 |
 | [`features.py`](./features.py) / [`webpick.py`](./webpick.py) | 全文搜索、MCP/技能市场、本地端口探测、网页元素点选与 UI 操控接口 |
 | [`remote.py`](./remote.py) | Tailscale 私人 tailnet 远程访问、二维码配对与设备鉴权 |
@@ -432,4 +440,4 @@ start.bat
 - **[T3 Code](https://github.com/pingdotgg/t3code)** (v0.1.11, MIT License)：额度窗口归一化、用量聚合逻辑、多智能体委派约定及子代理状态口径
 - **[LobeHub Icons](https://github.com/lobehub/lobe-icons)** (MIT License)：Codex / Antigravity 图标资源
 - **[pyte](https://github.com/selectel/pyte)**：Python VTXXX 终端仿真库
-- **marked** / **DOMPurify** / **highlight.js** / **qrcode-generator**
+- **marked** / **DOMPurify** / **highlight.js** / **KaTeX** / **qrcode-generator**

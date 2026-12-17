@@ -573,7 +573,10 @@ def main():
     tmp = tempfile.mkdtemp(prefix='cwb-r16r-run-')
     old_run, old_conf = S.RUN_DIR, S.CONF_PATH
     S.RUN_DIR = tmp
-    shutil.copy(S.CONF_PATH, os.path.join(tmp, 'config.json'))
+    if os.path.exists(S.CONF_PATH):
+        shutil.copy(S.CONF_PATH, os.path.join(tmp, 'config.json'))
+    else:
+        open(os.path.join(tmp, 'config.json'), 'w').write('{}')
     S.CONF_PATH = os.path.join(tmp, 'config.json')
     RM.load()
     ts = FakeTS()
