@@ -73,6 +73,7 @@ if ROOT not in sys.path:
 import ptyd as PT  # noqa: E402
 
 import usage as US  # noqa: E402  第十四轮 I：用量统计
+import sleeps as SL  # noqa: E402  电脑睡眠时段，用时扣掉睡着的部分
 
 PTYD_PY = os.path.join(ROOT, 'ptyd.py')
 RUNS_PATH = os.path.join(RUN_DIR, 'usage-runs.jsonl')  # 第十四轮 I：工作台启动 CLI 到 CLI 退出的时间段
@@ -583,7 +584,8 @@ class Conv:
             tr['msgs'][mid] = usage
         u = list(tr['msgs'].values())
         last = u[-1] if u else {}
-        st = {'secs': max(0, round(tr['t1'] - tr['t0'])), 'out': sum(x.get('output_tokens') or 0 for x in u),
+        secs = tr['t1'] - tr['t0'] - SL.slept(tr['t0'], tr['t1'])  # 扣掉电脑睡着的时间
+        st = {'secs': max(0, round(secs)), 'out': sum(x.get('output_tokens') or 0 for x in u),
               'ctx': (last.get('input_tokens') or 0) + (last.get('cache_read_input_tokens') or 0) + (last.get('cache_creation_input_tokens') or 0)}
         tr['item']['stat'] = st
         out['patch'].append({'id': tr['item']['id'], 'stat': st})
@@ -1702,7 +1704,8 @@ class Runner:
         self.stream = pyte.ByteStream(self.screen)
         self.state = {'alive': True, 'ready': False, 'busy': False, 'spinner': '', 'status': '',
                       'mode': '', 'effort': '', 'dialog': None}
-        self.queue, self.sending, self.dirty, self.last_an, self.emitted = [], False, False, 0, None
+        self.queue, self.sending, self.dirty, self.last_an, self.emitted = [], False, False, 0.0, None
+        self.sent = []  # 最近送进 CLI 的几条消息（去空白），认出被中断后 CLI 退回输入框的旧消息
         self.restart_when_idle = False
         self.prewarm = self.unattended = False
         # 一轮回复从提交（UserPromptSubmit 钩子）到结束（Stop 钩子）算忙碌：CLI 出正文时会把状态行藏起来，不能只看状态行
@@ -1879,8 +1882,9 @@ class Runner:
     def _reader(self):
         end = None
         while end is None:
+            rem = min(0.25, 0.05 - (time.monotonic() - self.last_an)) if self.dirty else 0.25
             try:
-                item = self.inbox.get(timeout=0.25)
+                item = self.inbox.get_nowait() if rem <= 0 else self.inbox.get(timeout=rem)
             except queue.Empty:
                 item = None
             n = 0
@@ -1906,7 +1910,7 @@ class Runner:
                     item = self.inbox.get_nowait()
                 except queue.Empty:
                     item = None
-            if end is None and self.dirty and time.time() - self.last_an > 0.12:
+            if end is None and self.dirty and time.monotonic() - self.last_an >= 0.05:
                 try:
                     self.analyze()
                 except Exception as e:
@@ -1975,7 +1979,7 @@ class Runner:
         s['sid'] = self.sid
         s['turn'] = self.turn  # 钩子记录的回合：提交后到 Stop 之前都算这一轮没结束
         s['notice'] = self.notice['text'] if self.notice else ''
-        s['since'] = self.since  # 第十二轮 C：本轮开始时间（秒），0 表示不在一轮里
+        s['since'] = SL.eff_since(self.since)  # 第十二轮 C：本轮开始时间（秒），0 表示不在一轮里；往后挪掉期间睡着的时间
         s['dirs'] = list(getattr(self, 'dirs', None) or [])  # 第十五轮 A2：本会话追加的工作文件夹
         s['done_at'] = MARKS['done_at'].get(self.sid, 0)  # 第十三轮 E：这个对话上一轮结束的时间（未读）
         s['ctx'] = CX.ctx_of(self)  # 第十五轮 A1：上下文用量（状态行落盘），拿不到为 None
@@ -1997,7 +2001,7 @@ class Runner:
             return [norm_line(l) for l in safe_display(self.screen, crop)]
 
     def analyze(self, force=False):
-        self.dirty, self.last_an = False, time.time()
+        self.dirty, self.last_an = False, time.monotonic()
         lines = self.screen_lines()
         held = False  # 11-25：屏幕上有弹窗但暂时不报（hold_dialog），这期间也算在等人，不被当成空闲回收
         rules = [i for i, l in enumerate(lines) if RULE_RE.match(l.strip())]
@@ -2145,6 +2149,7 @@ class Runner:
 
         def run():
             try:
+                self.clear_leftover()
                 # 图片路径单独粘贴，CLI 会把它识别成 [Image #N] 附件
                 for p in images:
                     self.write(paste_bytes(p))
@@ -2152,6 +2157,7 @@ class Runner:
                 data = tail_mention_space(safe_input(text))
                 if data:
                     self.write(paste_bytes(data))
+                    self.sent = (getattr(self, 'sent', []) + [squash(data)])[-8:]
                     time.sleep(0.3 + min(len(data), 40000) / 40000)
                 if text.strip():  # 11-26：回车前登记，UserPromptSubmit 钩子到了就清掉；宽限后还停在输入框里，界面提示“未发出”
                     self.unsent = {'text': text, 't': time.time()}
@@ -2165,6 +2171,30 @@ class Runner:
                 self.sending = False
                 self.analyze(force=True)
         threading.Thread(target=run, daemon=True).start()
+
+    def clear_leftover(self):
+        """回复还没出字就被中断（停止按钮、Esc）时，CLI 会把刚发的消息退回它的输入框；
+        不清掉的话下一条会接在后面一起发出去（“上一句＋这一句”）。只清认得出是我们发过的内容；
+        如果当前正有未发出的草稿（self.unsent），由补回车机制处理，不误清。"""
+        if getattr(self, 'unsent', None):
+            return False
+        sent = getattr(self, 'sent', None)
+        if not sent:
+            return False
+        box = lambda: squash(input_box_text(self.screen_lines()))
+        old = box()
+        if not old or not any(old.startswith(w[:20]) for w in sent if w):  # 退回的消息在输入框开头
+            return False
+        log('输入框里有被中断时退回的旧消息，先清掉再发', self.sid[:8])
+        for _ in range(80):
+            self.key('kill-line')
+            self.write(b'\x7f')
+            time.sleep(0.05)
+            left = box()
+            if not left or not old.startswith(left):  # 清空了（剩下的是灰色提示）：多行时一行一行往上删
+                break
+        time.sleep(0.1)
+        return True
 
     def hold_dialog(self, dl):
         """11-25：这些终端弹窗先不报给界面（返回 True），到点由定时器再看一次屏幕：
@@ -2776,7 +2806,7 @@ def panel_begin(r, name):
     wait_until_true(lambda: not r.queue and not r.sending and not r.unsent, 5, 0.1)  # 刚发的消息还在往终端里打字、还没提交：等它
     if not r.state.get('ready'):
         raise ValueError('对话暂时不能操作，稍后再试')
-    if r.unsent or r.state.get('draft'):  # 11-26 复核 2：打命令前对不上会清输入框，会把没发出的消息一起清掉
+    if getattr(r, 'unsent', None) or r.state.get('draft'):  # 11-26 复核 2：打命令前对不上会清输入框，会把没发出的消息一起清掉
         raise ValueError('输入框里还有一条没发出的消息，先在提示条上点“发送”')
     with PANEL_LOCK, r.qlock:
         if getattr(r, 'panel_op', None):
@@ -2799,6 +2829,7 @@ def type_command(r, text):
     want = squash(text)
     if perm_pending(r.sid) or any_panel(r.screen_lines()):
         return False  # 已有面板开着时焦点在面板上，打字会被当成面板按键
+    r.clear_leftover()  # 被中断时退回输入框的旧消息，不清掉命令会接在它后面
     r.write(paste_bytes(text))  # 空输入框里显示的灰色提示、输入建议不算内容，粘贴后就没了
     if not screen_wait(r, lambda L: squash(input_box_text(L)) == want, 3.0):
         lines = r.screen_lines()
@@ -6352,9 +6383,14 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, f.read(), CTYPES.get(os.path.splitext(p)[1], 'application/octet-stream'))
 
     def _sse(self):
+        try:
+            self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
         self.send_response(200)
         self.send_header('Content-Type', 'text/event-stream')
         self.send_header('Cache-Control', 'no-store')
+        self.send_header('X-Accel-Buffering', 'no')
         self.end_headers()
         q = BUS.add()
         try:
@@ -6448,11 +6484,11 @@ class Handler(BaseHTTPRequestHandler):
 
 # ---------------------------------------------------------------- 主循环
 def poll_loop():
-    k = 0
+    last_upg = last_idle = time.monotonic()
     while True:
-        time.sleep(0.4)
-        k += 1
+        time.sleep(0.15)
         now = time.time()
+        now_m = time.monotonic()
         RM.tick(now)  # 第十六轮 R：远程开着时刷新 BUS.last_seen（不因“30 分钟没有窗口连接”退出），防休眠、写回设备最近访问
         for sid, t in list(TRANSCRIPTS.items()):
             r = RUNNERS.get(sid)
@@ -6470,30 +6506,33 @@ def poll_loop():
                 except Exception:
                     pass
             r.sync_meta()  # 第十三轮 E：meta 有变化就写回 ptyd（预热、无人值守、空闲后重启等标记）
-        if k % 3 == 0:
+        if now_m - last_upg >= 1.2:
+            last_upg = now_m
             maybe_upgrade()
-        if k % 150 == 0 and not BUS.clients and now - BUS.last_seen > IDLE_EXIT:
-            if not PERMS and not any(r.active() for r in RUNNERS.values()) and not load_conf().get('schedules'):
-                # 第十三轮 E：CLI 在 ptyd 里，server 退出不会带走它们：先关掉空闲的 CLI，再让 ptyd 退出，最后自己退出
-                log('长时间无窗口连接，先关掉空闲的 CLI，再退出')
-                rs = [r for r in list(KEYS.values()) if r.state.get('alive')]
-                for r in rs:
-                    r.stop()
-                end = time.time() + 10
-                while time.time() < end and any(r.state.get('alive') for r in rs):
-                    time.sleep(0.2)
-                if any(r.state.get('alive') or r.active() for r in RUNNERS.values()) or PERMS:
-                    log('关闭途中又有事要做，不退出')
-                    continue
-                try:
-                    PTYD.request({'op': 'shutdown', 'close': True, 'why': 'idle'}, timeout=5)
-                except Exception:
-                    pass
-                try:
-                    open(os.path.join(RUN_DIR, 'stopped-%d' % PORT), 'w').close()  # 告诉启动器这是主动退出，别再拉起
-                except OSError:
-                    pass
-                os.kill(os.getpid(), signal.SIGTERM)
+        if now_m - last_idle >= 60:
+            last_idle = now_m
+            if not BUS.clients and now - BUS.last_seen > IDLE_EXIT:
+                if not PERMS and not any(r.active() for r in RUNNERS.values()) and not load_conf().get('schedules'):
+                    # 第十三轮 E：CLI 在 ptyd 里，server 退出不会带走它们：先关掉空闲的 CLI，再让 ptyd 退出，最后自己退出
+                    log('长时间无窗口连接，先关掉空闲的 CLI，再退出')
+                    rs = [r for r in list(KEYS.values()) if r.state.get('alive')]
+                    for r in rs:
+                        r.stop()
+                    end = time.time() + 10
+                    while time.time() < end and any(r.state.get('alive') for r in rs):
+                        time.sleep(0.2)
+                    if any(r.state.get('alive') or r.active() for r in RUNNERS.values()) or PERMS:
+                        log('关闭途中又有事要做，不退出')
+                        continue
+                    try:
+                        PTYD.request({'op': 'shutdown', 'close': True, 'why': 'idle'}, timeout=5)
+                    except Exception:
+                        pass
+                    try:
+                        open(os.path.join(RUN_DIR, 'stopped-%d' % PORT), 'w').close()  # 告诉启动器这是主动退出，别再拉起
+                    except OSError:
+                        pass
+                    os.kill(os.getpid(), signal.SIGTERM)
 
 
 UPG = {'ok': 0}
@@ -6646,6 +6685,9 @@ def main():
     CLAUDE = shutil.which('claude', path=LOGIN_ENV.get('PATH')) or shutil.which('claude') or os.path.join(HOME, '.local/bin/claude')
     os.makedirs(HOOKS_DIR, exist_ok=True)  # 第十三轮 E
     load_marks()
+    SL.setup(RUN_DIR, log)
+    SL.on_wake(lambda gap: [BUS.emit({'type': 'runner', 'sid': r.sid, 'state': r.public_state()})
+                            for r in list(RUNNERS.values()) if r.since and r.state.get('alive')])  # 醒来：正在跑的对话计时更正
     try:
         os.remove(os.path.join(RUN_DIR, 'stopped-%d' % PORT))  # 重新启动了，启动器的看护恢复
     except OSError:
