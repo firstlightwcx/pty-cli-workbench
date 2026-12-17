@@ -1,9 +1,10 @@
 """第十三轮 G：在风洞三叶的对话里操作工作台界面。只用标准库。
 
-  python3 ~/claude-workbench/bin/cwb.py open <路径> [--line N]          右栏预览打开文件，可跳到第 N 行
-  python3 ~/claude-workbench/bin/cwb.py web <网址>                      右栏网页预览打开网址
-  python3 ~/claude-workbench/bin/cwb.py shot <网址> [--out 路径] [--size 1280x800]
-                                                                        给网址截图，输出 PNG 的路径
+  python3 "$CWB_DIR/bin/cwb.py" open <路径> [--line N]          右栏预览打开文件，可跳到第 N 行
+  python3 "$CWB_DIR/bin/cwb.py" web <网址>                      右栏网页预览打开网址
+  python3 "$CWB_DIR/bin/cwb.py" shot <网址> [--out 路径] [--size 1280x800]
+                                                                给网址截图，输出 PNG 的路径
+  （CWB_DIR 是工作台仓库目录，工作台启动的对话里自动设好）
 
 端口、令牌、对话 ID 从工作台给 CLI 设的环境变量（CWB_PORT、CWB_TOKEN、CWB_SID、CWB_GEN）读取。
 """
@@ -109,7 +110,7 @@ def main(argv):
                 die('尺寸格式是 宽x高，例如 1280x800', 2)
             w, h = int(m.group(1)), int(m.group(2))
         out = os.path.abspath(os.path.expanduser(opt['--out'])) if opt.get('--out') else ''
-        d = call(port, token, 'ui-shot', dict(base, url=url, w=w, h=h, out=out), 45)
+        d = call(port, token, 'ui-shot', dict(base, url=url, w=w, h=h, out=out), 75)  # 原生 App 最多 30 秒，不行再用无头浏览器
         print(d['path'])
 
 

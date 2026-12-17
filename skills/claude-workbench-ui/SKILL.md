@@ -9,14 +9,16 @@ description: 只在风洞三叶（原 Claude 工作台）里可用：环境变�
 
 先确认在风洞三叶里：`echo "$CWB_PORT"` 有输出才能用。没有输出就不要用这个技能，命令也会直接报错退出。
 
+脚本在工作台仓库的 `bin/cwb.py`：工作台启动对话时会设 `CWB_DIR`（仓库目录）；没有这个变量时（工作台更新前开的对话），用安装技能时写进来的路径。
+
 ## 命令
 
-脚本用绝对路径调用，不需要改 PATH：
+照原样复制命令（带引号），不需要改 PATH：
 
 ```bash
-python3 ~/claude-workbench/bin/cwb.py open <路径> [--line N]
-python3 ~/claude-workbench/bin/cwb.py web <网址>
-python3 ~/claude-workbench/bin/cwb.py shot <网址> [--out 路径] [--size 1280x800]
+python3 "${CWB_DIR:-__CWB_DIR__}/bin/cwb.py" open <路径> [--line N]
+python3 "${CWB_DIR:-__CWB_DIR__}/bin/cwb.py" web <网址>
+python3 "${CWB_DIR:-__CWB_DIR__}/bin/cwb.py" shot <网址> [--out 路径] [--size 1280x800]
 ```
 
 - `open`：在右栏“预览”里打开文件或文件夹，`--line` 跳到第 N 行并高亮。支持代码、文本、Markdown、CSV、图片、PDF；Office 文件不支持。
@@ -32,6 +34,6 @@ python3 ~/claude-workbench/bin/cwb.py shot <网址> [--out 路径] [--size 1280x
 ## 注意
 
 - 只作用于发起命令的这个对话：用户正开着这个对话时直接打开；用户在看别的对话时只弹提示，用户点“打开”才显示。所以命令成功不代表用户已经看到。
-- 截图需要工作台 App 开着；只在浏览器里打开工作台时会报错，这时告诉用户即可，不要反复重试。
+- 截图优先用风洞三叶 App；App 没开或截不了时自动改用本机的无头 Chrome（Chromium、Edge、Brave 也行）。两种都失败才报错，这时告诉用户即可，不要反复重试。
 - 截图的是新加载的页面，不是用户右栏里正在看的那一份，需要登录的页面可能截到登录页。
 - 不要用它打开和当前任务无关的文件或网址。

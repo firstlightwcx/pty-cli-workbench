@@ -1426,6 +1426,119 @@ def shot_out(out):
     return out
 
 
+def _shot_load_ms():
+    try:
+        return max(1000, int(os.environ.get('CWB_SHOT_LOAD_MS') or 8000))
+    except (TypeError, ValueError):
+        return 8000
+
+
+# 原生 App 截不了时（没开 App、只在浏览器里开了界面、App 没响应、超时、Windows/Linux）改用本机无头浏览器截首屏。
+# 每次用新建的临时配置目录（截完删掉）；用 --timeout 定加载时长（--virtual-time-budget 遇到页面里的事件流会一直等）。
+CHROME_CANDIDATES = (
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Chromium.app/Contents/MacOS/Chromium',
+    '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+    '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
+)
+CHROME_LOAD_MS = _shot_load_ms()
+CHROME_TIMEOUT = 25
+
+
+def _win_chrome_candidates():
+    roots = [os.environ.get(k) for k in ('PROGRAMFILES', 'PROGRAMFILES(X86)', 'LOCALAPPDATA') if os.environ.get(k)]
+    rels = (
+        os.path.join('Google', 'Chrome', 'Application', 'chrome.exe'),
+        os.path.join('Microsoft', 'Edge', 'Application', 'msedge.exe'),
+        os.path.join('BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
+        os.path.join('Chromium', 'Application', 'chrome.exe'),
+    )
+    return [os.path.join(r, rel) for r in roots for rel in rels]
+
+
+def chrome_bin():
+    env = os.environ.get('CWB_CHROME')
+    if env and os.path.isfile(env) and (os.name == 'nt' or os.access(env, os.X_OK)):
+        return env
+    cands = _win_chrome_candidates() if os.name == 'nt' else CHROME_CANDIDATES
+    for p in cands:
+        if os.name == 'nt':
+            if os.path.isfile(p):
+                return p
+            continue
+        full = os.path.expanduser('~' + p) if not os.path.exists(p) else p
+        for c in (p, full):
+            if os.path.isfile(c) and os.access(c, os.X_OK):
+                return c
+    names = ('chrome', 'msedge', 'brave', 'chromium') if os.name == 'nt' else ('google-chrome', 'chromium', 'chromium-browser', 'microsoft-edge', 'brave-browser')
+    for name in names:
+        c = shutil.which(name)
+        if c:
+            return c
+    return None
+
+
+def headless_shot(url, w, h, out):
+    """无头 Chrome/Edge/Brave 截首屏到 out；返回 (宽, 高, 字节数)，失败抛 ValueError（说明原因）。"""
+    exe = chrome_bin()
+    if not exe:
+        raise ValueError('本机没有 Chrome / Chromium / Edge / Brave（可用 CWB_CHROME 指定）')
+    import tempfile
+    prof = tempfile.mkdtemp(prefix='cwb-shot-')
+    tmp = out + '.part.png'
+    try:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        argv = [exe, '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--hide-scrollbars',
+                '--mute-audio', f'--user-data-dir={prof}', f'--window-size={w},{h}', f'--timeout={CHROME_LOAD_MS}',
+                f'--screenshot={tmp}', url]
+        kw = {'stdin': DEVNULL, 'stdout': DEVNULL, 'stderr': DEVNULL}
+        if os.name == 'nt':
+            kw['creationflags'] = getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0) | getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+        else:
+            kw['start_new_session'] = True
+        p = subprocess.Popen(argv, **kw)
+        try:
+            p.wait(CHROME_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            pass
+        finally:
+            if p.poll() is None:  # 截完（或超时）还没退出的整组收掉
+                if os.name == 'nt':
+                    try:
+                        subprocess.run(['taskkill', '/T', '/F', '/PID', str(p.pid)], capture_output=True,
+                                       creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+                        p.wait(3)
+                    except Exception:
+                        pass
+                else:
+                    try:
+                        os.killpg(p.pid, signal.SIGTERM)
+                        p.wait(3)
+                    except Exception:
+                        try:
+                            os.killpg(p.pid, signal.SIGKILL)
+                        except Exception:
+                            pass
+        try:
+            with open(tmp, 'rb') as f:
+                data = f.read()
+        except OSError:
+            raise ValueError(f'无头浏览器 {CHROME_TIMEOUT} 秒内没截出图')
+        size = png_size(data)
+        if not size:
+            raise ValueError('无头浏览器返回的不是 PNG')
+        os.replace(tmp, out)
+        return size[0], size[1], len(data)
+    finally:
+        shutil.rmtree(prof, ignore_errors=True)  # 只删这次新建的临时配置目录
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
+
 def png_size(data):
     if len(data) < 24 or data[:8] != b'\x89PNG\r\n\x1a\n' or data[12:16] != b'IHDR':
         return None
@@ -1442,9 +1555,23 @@ def api_ui_shot(b):
     if not (320 <= w <= 3840 and 240 <= h <= 4000):
         raise ValueError('尺寸超出范围：宽 320～3840，高 240～4000')
     out = shot_out(b.get('out'))
+    try:
+        return native_shot(sid, url, w, h, out)
+    except ValueError as e:
+        native_err = str(e)
+    try:  # 原生 App 截不了就用无头浏览器
+        sw, shh, n = headless_shot(url, w, h, out)
+    except ValueError as e2:
+        raise ValueError(f'{native_err}；改用无头浏览器也失败：{e2}')
+    NS['log']('截图：风洞三叶 App 没截成，改用无头浏览器', native_err)
+    return {'path': out, 'w': sw, 'h': shh, 'bytes': n, 'via': 'headless'}
+
+
+def native_shot(sid, url, w, h, out):
+    """原生 App（离屏 WKWebView）截图；截不了抛 ValueError。"""
     bus = NS['BUS']
     if not bus.clients:
-        raise ValueError('工作台窗口没有打开：截图需要打开风洞三叶 App')
+        raise ValueError('工作台窗口没有打开')
     sh_id = secrets.token_hex(8)
     rec = {'ack': threading.Event(), 'done': threading.Event(), 'acked': False, 'png': '', 'err': ''}
     with UI_LOCK:

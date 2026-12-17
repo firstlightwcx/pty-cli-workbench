@@ -1150,6 +1150,9 @@ def panel_col(screen):
 LIVE_BLOCK_RE = re.compile(r'^\s*(?:[-*•]\s|\d+[.)、]\s?|#{1,6}\s|>|\||```)')
 
 
+LIVE_LABEL_RE = re.compile(r'[\s\xa0]*·[\s\xa0]*summary[\s\xa0]*$')  # CLI 2.1+ 的进度简报：“⏺ 正文 · summary”
+
+
 def live_text(lines, top, cols=None):
     """回复生成中：取输入框上方最后一个 ⏺ 开头的正文块（屏幕上正在逐字出现的内容），工具调用块不取。"""
     # 回复进行中排队的消息显示在输入框正上方（❯ 消息 … ctrl+x ctrl+s to send now），先跳过这一块
@@ -1185,28 +1188,39 @@ def live_text(lines, top, cols=None):
         first = lines[start][1:].strip()
     if not first or TOOL_LINE_RE.match(first) or TOOL_SUM_RE.match(first):
         return ''
-    out, prev_full = [], False
+    out, prev_w = [], 0
     for i in range(start, top):
         raw = lines[i]
         # 正文续行和折行都缩进两格；顶格的（下一块、✻ 完成行、❯ 提问）说明这一块结束了
         if raw.strip().startswith('⎿'):
-            return ''  # ⏺ 下面紧跟 ⎿ 的是工具块（进行中的工具标题就是它的说明文字），不是正文
+            # ⏺ 下面紧跟 ⎿ 的是工具块（进行中的工具标题就是它的说明文字），不是正文。
+            # 正文后空一行、再是“  说明文字 / ⎿ 命令”的是进行中的工具（CLI 简报行后面常见）：正文到那个空行为止
+            if '' in out:
+                j = len(out) - 1 - out[::-1].index('')
+                if any(x.strip() for x in out[:j]):
+                    del out[j:]
+                    break
+            return ''
         if i > start and ((raw.strip() and not raw.startswith(' ')) or SPIN_LINE_RE.match(raw) or EFFORT_RE.search(raw)
                           or TOOL_SUM_RE.match(raw.strip())):
             break
         txt = first if i == start else (raw[2:] if raw.startswith('  ') else raw).rstrip()
         if not txt.strip():
             out.append('')
-            prev_full = False
+            prev_w = 0
             continue
-        # 自动折行接回去：上一行接近写满（CLI 在空格处折行，不一定顶到边），这一行又不是新的列表项或标题
-        if prev_full and out and out[-1] and not LIVE_BLOCK_RE.match(txt):
+        # 自动折行接回去：上一行接近写满（CLI 在空格处折行，不一定顶到边），这一行又不是新的列表项或标题。
+        # 中文无空格时 CLI 会把整句挪到下一行，上一行可能较短：上一行加上下一行首个“词”放不下一行时也视作折行
+        lim = (cols or COLS) * 0.6
+        full = prev_w >= lim or (prev_w > 0 and prev_w + wcswidth(txt.lstrip().split(' ', 1)[0]) > lim)
+        if full and out and out[-1] and not LIVE_BLOCK_RE.match(txt):
             sep = ' ' if re.search(r'[A-Za-z0-9,.;:!?)]$', out[-1]) and re.match(r'\s*[A-Za-z0-9(`"]', txt) else ''
             out[-1] += sep + txt.lstrip()
         else:
             out.append(txt)
-        prev_full = wcswidth(raw) >= (cols or COLS) * 0.6
+        prev_w = wcswidth(raw)
     s = re.sub(r'\n{3,}', '\n\n', '\n'.join(out)).strip()
+    s = LIVE_LABEL_RE.sub('', s)  # CLI 回复过程中的简报行末尾带“· summary”标签（CLI 的界面文字，不是正文），去掉
     return s[-6000:]
 
 
@@ -1216,9 +1230,26 @@ def parse_dialog(lines):
         if l.lstrip().startswith('❯'):
             cur = i
     if cur is None:
-        return None
+        # Claude Code 首次引导等“Press Enter to continue”单步确认屏（没有 ❯ 选项）
+        pi = next((i for i in range(len(lines) - 1, -1, -1) if re.match(r'^Press Enter to continue\b', lines[i].strip(), re.I)), None)
+        if pi is None:
+            return None
+        text = [lines[i].strip() for i in range(0, pi) if lines[i].strip()][-12:]
+        if not text:
+            return None
+        did = hashlib.sha1(('continue\n' + '\n'.join(text[-3:])).encode('utf-8')).hexdigest()[:12]
+        return {'text': '\n'.join(text), 'options': [{'label': '继续（Enter）', 'desc': ''}], 'cur': 0,
+                'hint': lines[pi].strip(), 'kind': 'generic', 'id': did, 'ask_first': False}
     l = lines[cur]
     col = len(l) - len(l.lstrip()) + 2
+    # 选中项或相邻项带勾选/圆点标记（如“❯ ✔ Auto (match terminal)”）时，未标记项缩进多两格以对齐文字
+    marks = ('✔', '✓', '●', '◉', '○')
+    has_mark = lambda s: len(s) > col + 1 and s[col] in marks and s[col + 1] == ' '
+    checked = has_mark(l) or (
+        len(l) > col + 2 and l[col:col + 2] == '  ' and l[col + 2] != ' '
+        and any(has_mark(lines[j]) for j in range(max(0, cur - 10), min(len(lines), cur + 10)))
+    )
+    tcol = col + 2 if checked else col
 
     def kind(i):
         s = lines[i]
@@ -1226,9 +1257,11 @@ def parse_dialog(lines):
             return 'blank'
         if s[:col].strip() not in ('', '❯'):
             return 'other'
-        if len(s) > col and s[col] != ' ':
+        if checked and s[col:tcol].strip() not in ('', *marks):
+            return 'other'
+        if len(s) > tcol and s[tcol] != ' ':
             return 'opt'
-        if len(s) > col and s[:col + 1].strip() == '':
+        if len(s) > tcol and s[:tcol + 1].strip() == '':
             return 'cont'
         return 'other'
 
@@ -1256,7 +1289,7 @@ def parse_dialog(lines):
     first, last = (idx[0], idx[-1]) if idx else (cur, cur)
     after = [lines[i].strip() for i in range(last + 1, len(lines)) if lines[i].strip()]
     numbered = all(re.match(r'^\d+\.', o['label']) for o in opts)
-    if not numbered and not any(w in ' '.join(after) for w in HINT_WORDS):
+    if not numbered and not checked and not any(w in ' '.join(after) for w in HINT_WORDS):
         return None
     text = [lines[i].strip() for i in range(0, first) if lines[i].strip()][-12:]
     joined = '\n'.join(text) + '\n' + '\n'.join(o['label'] for o in opts)
@@ -1685,7 +1718,7 @@ class Runner:
         args += PS.launch_args()  # 11-18 个性化：语气、排版开关、补充说明附加到系统提示
         args = CB.claude_args(sid, args)  # 第十七轮 M：协作开着时（父对话）加 --mcp-config、叫醒钩子、说明并进 --append-system-prompt；关着或子对话原样返回
         env = dict(LOGIN_ENV)
-        env.update(CWB_PORT=str(PORT), CWB_TOKEN=TOKEN, CWB_SID=sid, CWB_GEN=self.gen)
+        env.update(CWB_PORT=str(PORT), CWB_TOKEN=TOKEN, CWB_SID=sid, CWB_GEN=self.gen, CWB_DIR=ROOT)  # CWB_DIR 给技能找 bin/cwb.py
         KEYS[self.pkey] = self
         try:
             h = PTYD.request({'op': 'open', 'key': self.pkey, 'argv': args, 'env': env, 'cwd': cwd, 'rows': ROWS, 'cols': COLS,
@@ -2069,7 +2102,7 @@ class Runner:
 
     def _flush(self):
         self.sending = True
-        us = self.unsent
+        us = getattr(self, 'unsent', None)
         if us and self.box_has_unsent(us=us):
             # 11-26 复核 1：上一条还原样停在输入框里，这时粘贴新消息会拼在它后面一起提交。
             # 先给旧的补回车（回车后过 1 秒还在才补，最多补 2 次），新消息留在队列里，等输入框清空后按顺序再发
@@ -5904,7 +5937,7 @@ AUTO_TITLES = _load_titles()  # {sid: {'t': 标题（没起成功为空）, 'at'
 
 def auto_title(sid):
     v = AUTO_TITLES.get(sid)
-    return (v.get('t') or None) if isinstance(v, dict) else None
+    return (clean_title(v.get('t')) or None) if isinstance(v, dict) else None
 
 
 def save_titles():
@@ -5919,7 +5952,7 @@ def title_maybe(sid):
     if not re.fullmatch(r'[0-9a-f-]{36}', sid or '') or load_conf().get('names', {}).get(sid):
         return
     v = AUTO_TITLES.get(sid)
-    if isinstance(v, dict) and (v.get('t') or time.time() - (v.get('at') or 0) < TITLE_RETRY):
+    if isinstance(v, dict) and (auto_title(sid) or time.time() - (v.get('at') or 0) < TITLE_RETRY):
         return
     with TITLE_LOCK:
         if sid in TITLE_QSET:
@@ -5954,9 +5987,14 @@ def clean_title(s):
     s = (s or '').strip().split('\n')[0].strip()
     s = re.sub(r'^(标题|题目)\s*[:：]\s*', '', s).strip(TITLE_STRIP)
     s = ' '.join(s.split())
-    if not s or len(s) > 30 or re.search(r'抱歉|无法|不能|sorry|cannot', s, re.I):
+    if (not s or len(s) > 30 or re.search(r'抱歉|无法|不能|sorry|cannot', s, re.I)
+            or re.match(r'(API Error|Error:|Request timed out)', s, re.I)):
         return ''
     return s[:20]
+
+
+def title_model():
+    return settings_env('ANTHROPIC_DEFAULT_HAIKU_MODEL') or TITLE_MODEL
 
 
 def title_reply(sid):
@@ -6066,7 +6104,7 @@ def title_cli_run(prompt, limit=75.0):
     sid, p, master, out = str(uuid.uuid4()), None, None, ''
     try:
         os.makedirs(TITLE_DIR, exist_ok=True)
-        argv = [CLAUDE, '--session-id', sid, '--model', TITLE_MODEL, '--effort', 'low', '--tools', '',
+        argv = [CLAUDE, '--session-id', sid, '--model', title_model(), '--effort', 'low', '--tools', '',
                 '--strict-mcp-config', '--disable-slash-commands']
         if EXTRA_SETTINGS:  # 仅测试：指向假网关
             argv += ['--settings', json.dumps(EXTRA_SETTINGS, ensure_ascii=False)]
