@@ -247,6 +247,8 @@ def load_prefs(c=None):
                         'fast': bool(d.get('fast'))},
            'defaultCwd': p.get('defaultCwd') or None,
            'extraModels': [x for x in (p.get('extraModels') or []) if isinstance(x, str)]}
+    pm = p.get('provModes') if isinstance(p.get('provModes'), dict) else {}
+    out['provModes'] = {k: (pm.get(k) if isinstance(pm.get(k), str) and pm.get(k) else None) for k in PROV_MODE_KEYS}
     if p.get('ctxStatus') is False:  # 第十五轮 A1：上下文用量（状态行）默认开，只在关掉时带 ctxStatus: false
         out['ctxStatus'] = False
     if p.get('codexBalance') is True:  # Codex 用第三方服务时读配置里的令牌查余额（quota_hub），默认关，只在打开时带
@@ -255,6 +257,9 @@ def load_prefs(c=None):
 
 
 MODE_OF_FLAG = {v: k for k, v in MODE_FLAG.items()}
+# Codex、Antigravity 新对话的默认权限（prefs.provModes）：取值是两家自己的档位 ID；没设置或设成 default＝不指定，按各家自己的默认
+PROV_MODE_KEYS = ('codex', 'agy')
+PROV_MODE_RE = re.compile(r'^[A-Za-z][\w-]{0,39}$')
 
 
 def cli_default_mode(st=None):
@@ -328,6 +333,14 @@ def api_prefs(b):
                         if v and v != 'default' and v not in MODE_FLAG:
                             raise ValueError('权限模式不合法')
                         cur['defaults']['mode'] = None if v in (None, '', 'default') else v
+            if isinstance(st.get('provModes'), dict):
+                pm = cur.setdefault('provModes', {})
+                for k, v in st['provModes'].items():
+                    if k not in PROV_MODE_KEYS:
+                        raise ValueError('没有这个提供方')
+                    if v and (not isinstance(v, str) or not PROV_MODE_RE.match(v)):
+                        raise ValueError('权限模式不合法')
+                    pm[k] = None if v in (None, '', 'default') else v
             if 'defaultCwd' in st:
                 v = st.get('defaultCwd') or None
                 if v and (not isinstance(v, str) or not os.path.isabs(v)):
@@ -3726,7 +3739,7 @@ def api_send(b):
     r = ensure_runner(live_sid(b.get('sid') or ''), opts=b.get('opts'))
     clear_interrupted(r.sid)  # 第十三轮 E：继续或发了新消息，中断提示收起
     r.send(text, images, now=bool(b.get('now')))
-    return {'ok': True}
+    return {'ok': True, 'now': bool(b.get('now'))}  # 和 Codex / Antigravity 的 api_send 字段一致
 
 
 def api_interrupt(b):
@@ -3755,7 +3768,7 @@ def api_send_now(b):
     if not r or not r.state.get('alive'):
         raise ValueError('这个对话没有在运行')
     r.key('send-now')
-    return {}
+    return {'ok': True, 'now': True}
 
 
 def api_send_draft(b):

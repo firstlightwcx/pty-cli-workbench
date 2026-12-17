@@ -752,21 +752,37 @@ def t_fix6_unsent():
     check(ev and ev[0]['sid'] == c.sid and ev[0]['texts'] == ['我拒绝了刚才的操作，说明：换个办法', '再看看 b.py'] and ev[0]['images'] == ['/tmp/x.png'],
           '出错结束：通知界面把没发出去的消息放回输入框')
     check(any(r.get('t') == 'new' and r['it'].get('etype') == '没发出去' for r in rows(c)), '这条提示写进记录（重开还在）')
-    # 中断照旧：排队的接着发
+    # 不是用户点的停止（比如拒绝授权后对方结束这一轮）：排队的接着发
     d = conv('codex')
     d.claim()
     d.begin_turn('做事', [])
     d.queue[:] = [('接着', [])]
     called = []
     orig = PV.start_turn
-    PV.start_turn = lambda cc, t, im: called.append(t)
+    PV.start_turn = lambda cc, t, im, **kw: called.append(t)
     try:
-        d.end_turn('interrupted', why='user')
+        d.end_turn('interrupted', why='other')
         wait_for(lambda: called)
     finally:
         PV.start_turn = orig
-    check(called == ['接着'] and d.busy, '中断结束：排队的消息照常发出（先占住这一轮）')
+    check(called == ['接着'] and d.busy, '非用户停止的中断：排队的消息照常发出（先占住这一轮）')
     d.busy = False
+    # 用户点了停止：排队的消息不再自动发出，退回输入框
+    e = conv('codex')
+    e.claim()
+    e.begin_turn('做事', [])
+    e.queue[:] = [('别发', [])]
+    called = []
+    n0 = len(EVENTS)
+    PV.start_turn = lambda cc, t, im, **kw: called.append(t)
+    try:
+        e.end_turn('interrupted', why='user')
+        time.sleep(0.3)
+    finally:
+        PV.start_turn = orig
+    ev = [x for x in EVENTS[n0:] if x.get('type') == 'pv-unsent']
+    check(not called and not e.busy and not e.queue and ev and ev[0].get('stopped') and e.items[-1]['k'] == 'note' and '别发' in e.items[-1]['text'],
+          '用户停止：排队的消息不自动发出，时间线说明、退回输入框')
 
 
 def t_fix7_live_and_lazy():
@@ -864,10 +880,42 @@ def t_fix8_search_restart():
         PV.ORIG['restart-service'] = orig
 
 
+def t_pref_mode():
+    """Codex、Antigravity 新对话的默认权限（prefs.provModes）：没指定权限时套用，明确选了的（包括 default）不动；prov-models 带 prefMode。"""
+    def fake(base):
+        class A(base):
+            def status(self):
+                return {'installed': True}
+
+            def models(self, c=None, refresh=False):
+                return {'models': [], 'modes': [], 'defaultMode': 'default'}
+        return A()
+    olds = {'codex': swap('codex', fake(PC.CodexAdapter)), 'agy': swap('agy', fake(PA.AcpAdapter))}
+    try:
+        S.api_prefs({'set': {'provModes': {'codex': 'auto', 'agy': 'auto'}}})
+        sids = []
+        for prov, opts, want in (('codex', {}, 'auto'), ('agy', {'model': 'm1'}, 'auto'), ('codex', {'mode': 'default'}, 'default'),
+                                 ('agy', {'mode': 'plan'}, 'plan')):
+            d = PV.api_prov_new({'prov': prov, 'cwd': PROJ, 'opts': opts})
+            sids.append(d['sid'])
+            check(PV.CONVS[d['sid']].meta['opts'].get('mode') == want, f'新建 {prov}（{opts}）：权限 {want}')
+        check(PV.api_prov_models({'prov': 'codex'})['prefMode'] == 'auto', 'prov-models 带设置里的默认权限')
+        S.api_prefs({'set': {'provModes': {'codex': None, 'agy': None}}})
+        d = PV.api_prov_new({'prov': 'codex', 'cwd': PROJ, 'opts': {}})
+        sids.append(d['sid'])
+        check('mode' not in PV.CONVS[d['sid']].meta['opts'] and PV.api_prov_models({'prov': 'codex'})['prefMode'] == '',
+              '没设置默认权限：不指定，按各家自己的默认')
+        for sid in sids:
+            PV.CONVS.pop(sid, None)
+    finally:
+        for p, a in olds.items():
+            swap(p, a)
+
+
 def main():
     for f in (t_redline, t_record, t_scan, t_projects, t_wrappers, t_codex_events, t_codex_approval, t_codex_quota, t_acp, t_diff, t_restart_when_idle,
               t_fix1_stop_while_connecting, t_fix2_outbuf, t_fix3_acp_tools, t_fix4_stuck_busy, t_fix5_rwi_conservative, t_fix6_unsent,
-              t_fix7_live_and_lazy, t_fix8_search_restart):
+              t_fix7_live_and_lazy, t_fix8_search_restart, t_pref_mode):
         try:
             f()
         except Exception as e:

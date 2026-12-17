@@ -299,6 +299,11 @@ function rNotify() {
 let P = null, CLI = {};  // 后端 prefs 缓存；CLI：prefs 返回的 cli（全局默认权限 mode，未设置为 null）
 const EFFORTS = [['', '默认'], ['low', '低'], ['medium', '中'], ['high', '高'], ['xhigh', '超高'], ['max', '最高']];
 const MODES = [['', '默认'], ['auto mode', '自动'], ['manual mode', '手动确认'], ['accept edits', '自动接受编辑'], ['plan mode', '规划模式'], ['bypass permissions', '跳过确认']];
+/* Codex、Antigravity 新对话的默认权限（后端 prefs.provModes），名称与 prov_codex.MODES、prov_acp.MODE_ZH 一致 */
+const PMODES = {
+  codex: [['', '按 Codex 设置'], ['read-only', '只读'], ['auto', '自动'], ['untrusted', '每步都问'], ['full', '完全放开']],
+  agy: [['', 'Antigravity 默认'], ['accept-edits', '自动接受编辑'], ['auto', '自动'], ['plan', '规划']],
+};
 /* 权限“未设置”跟随 CLI 全局默认（~/.claude/settings.json 的 permissions.defaultMode，后端换成 #mode 的取值）；CLI 也没设置就是默认模式 */
 const cliModeName = () => { const m = CLI && CLI.mode; return (m && m !== 'default' && (MODES.find(x => x[0] === m) || [])[1]) || '默认'; };
 const mlist = () => (S.models && S.models.list) || [];
@@ -320,7 +325,7 @@ async function rChat() {
   if (g === gen) drawChat();
 }
 function drawChat() {
-  const d = P.defaults || {}, list = mlist(), extra = P.extraModels || [];
+  const d = P.defaults || {}, pm = P.provModes || {}, list = mlist(), extra = P.extraModels || [];
   const rec = list.filter(m => m.group !== 'more'), more = list.filter(m => m.group === 'more');
   const mopt = m => `<option value="${esc(m.id)}"${m.id === (d.model || '') ? ' selected' : ''}>${esc(m.label || m.id)}</option>`;
   let mo = `<option value=""${d.model ? '' : ' selected'}>跟随 CLI 默认（${esc(S.models.default || '—')}）</option>`;
@@ -332,7 +337,9 @@ function drawChat() {
   body.innerHTML = head('对话默认', '新建对话时使用') + '<div class="sj-grp">' +
     row('模型', `<select class="sj-sel" data-k="model" aria-label="模型">${mo}</select>`, sm && sm.desc ? esc(sm.desc) : '') +
     row('思考强度', sel('effort', EFFORTS, d.effort || '', '思考强度')) +
-    row('权限', sel('mode', [['', `跟随 CLI（${cliModeName()}）`], ...MODES.slice(1)], d.mode || '', '权限')) +
+    row('Claude 权限', sel('mode', [['', `跟随 CLI（${cliModeName()}）`], ...MODES.slice(1)], d.mode || '', 'Claude 权限')) +
+    row('Codex 权限', sel('pmCodex', PMODES.codex, pm.codex || '', 'Codex 权限')) +
+    row('Antigravity 权限', sel('pmAgy', PMODES.agy, pm.agy || '', 'Antigravity 权限')) +
     row('默认项目文件夹', (cwd ? `<span class="sj-path" title="${esc(cwd)}">${esc(homeShort(cwd))}</span>` : '<span class="sj-dim">未指定</span>') +
       '<button type="button" class="sj-btn" data-a="cwd">更改</button>') + '</div>' +
     '<div class="sj-grp">' + row('自定义模型 ID', '', '', 'sj-col') +
@@ -355,6 +362,8 @@ function drawChat() {
     model: v => setD({model: v || null}),
     effort: v => setD({effort: v || null}),
     mode: v => setD({mode: v || null}),
+    pmCodex: async v => { if (!await savePrefs({provModes: {codex: v || null}})) redrawChat(); },
+    pmAgy: async v => { if (!await savePrefs({provModes: {agy: v || null}})) redrawChat(); },
     fast: v => setD({fast: v}),
   }, {
     cwd: (e, b) => pickCwd(b),
@@ -460,6 +469,7 @@ function rGateway() {
       row('CLI 版本', esc(cli.version || '—')) +
       row('请求头自检', uaHtml(u) + `<button type="button" class="sj-btn" data-a="ua"${uaBusy ? ' disabled' : ''}>${u ? '重新检测' : '检测'}</button>`,
         u && !uaBusy && !u.ok && u.error && u.ua ? esc(u.error) : '', 'sj-uarow') + '</div>';
+    if (!body.querySelector('.sj-agy')) { const ag = document.createElement('div'); ag.className = 'sj-agy'; body.querySelector('.sj-grp').after(ag); agyCard(ag, g); }  // Antigravity 账号
     if (!body.querySelector('.sj-qcard')) { const qc = document.createElement('div'); qc.className = 'sj-qcard'; body.appendChild(qc); quotaCard(qc); }  // 第十四轮补：额度
     bind(body, {}, {ua: runUa});
   };
@@ -473,6 +483,78 @@ function rGateway() {
     if (cur === 'gateway') draw();
   };
   loadAbout(g, 'gateway', draw);
+}
+/* Antigravity 账号（后端 agy_acct.py）。Google 登录整台电脑只有一份，“切换账号”＝在浏览器里用另一个账号重新登录；
+   终端里的 agy 跟着换，旧对话照样能续接。登录进行中每 1.5 秒查一次状态 */
+function agyCard(el, g) {
+  let d = null, timer = 0, err = '', codeBusy = false;
+  const alive = () => g === gen && cur === 'gateway' && el.isConnected;
+  const poll = (ms) => { clearTimeout(timer); timer = setTimeout(load, ms); };
+  async function load(refresh) {
+    if (!alive()) return;
+    try { d = await api('agy-account', refresh ? {refresh: true} : {}); err = ''; }
+    catch (e) { err = e.message; }
+    if (!alive()) return;
+    draw();
+    const lg = (d && d.login) || {};
+    if (lg.state === 'running' || (d && d.account && d.account.reading)) poll(1500);
+  }
+  async function act(action) {
+    try { d = Object.assign({}, d, await api('agy-login', {action})); err = ''; }
+    catch (e) { toast(e.message); return; }
+    draw();
+    if (action === 'start') poll(1500); else load();
+  }
+  async function sendCode() {
+    const ci = el.querySelector('input[data-code]'), v = ci ? ci.value.trim() : '';
+    if (!v) { if (ci) ci.focus(); return; }
+    codeBusy = true; draw();
+    try { d = Object.assign({}, d, await api('agy-login', {action: 'code', code: v})); const c2 = el.querySelector('input[data-code]'); if (c2) c2.value = ''; }
+    catch (e) { toast(e.message); }
+    codeBusy = false; draw(); poll(800);
+  }
+  function draw() {
+    if (!d) {
+      el.innerHTML = '<div class="sj-grp">' + row('Antigravity 账号', err ? `<span class="sj-dim">${esc(err)}</span><button type="button" class="sj-btn" data-a="retry">重试</button>`
+        : '<span class="sj-ua"><span class="sj-spin"></span>读取中…</span>') + '</div>';
+      bind(el, {}, {retry: () => { err = ''; draw(); load(); }});
+      return;
+    }
+    if (!d.installed) { el.innerHTML = ''; return; }
+    const a = d.account || {}, lg = d.login || {}, run = lg.state === 'running';
+    let who;
+    if (a.email) who = `<span class="sj-path" title="${esc(a.email)}">${esc(a.email)}</span>` + (a.plan ? ` <span class="sj-dim">${esc(a.plan)}</span>` : '');
+    else if (a.reading || !a.at) who = '<span class="sj-ua"><span class="sj-spin"></span>读取中…</span>';
+    else who = `<span class="sj-dim">${esc(a.error || '未知')}</span>`;
+    const btns = run ? '<button type="button" class="sj-btn" data-a="cancel">取消登录</button>'
+      : `<button type="button" class="sj-btn" data-a="refresh"${a.reading ? ' disabled' : ''}>刷新</button><button type="button" class="sj-btn" data-a="switch">切换账号</button>`;
+    let hint = '';
+    if (run) hint = '已在浏览器打开 Google 登录页，用要切换的账号登录' + (lg.url ? `（没有弹出来就 <a href="${esc(lg.url)}" target="_blank" rel="noopener">点这里打开</a>）` : '') +
+      '，再把页面上给的验证码贴到下面';
+    else if (lg.state === 'failed' && lg.error) hint = esc(lg.error);
+    else hint = err ? esc(err) : '终端里的 agy 和工作台共用这个账号';
+    const codeRow = !run ? '' : row('验证码',
+      `<input class="sj-in" type="password" data-code placeholder="粘贴浏览器给的验证码" spellcheck="false" autocomplete="off" aria-label="验证码"${codeBusy ? ' disabled' : ''}>` +
+      `<button type="button" class="sj-btn" data-a="code"${codeBusy ? ' disabled' : ''}>${lg.codeSent ? '重新提交' : '提交'}</button>`,
+      lg.codeSent ? '已提交，正在等 agy 完成登录…' + (lg.prompt ? '<br>agy：' + esc(lg.prompt) : '') : (lg.prompt ? 'agy：' + esc(lg.prompt) : ''), 'sj-uarow');
+    const keep = el.querySelector('input[data-code]'), kv = keep ? keep.value : '', kf = keep && document.activeElement === keep;
+    el.innerHTML = '<div class="sj-grp">' + row('Antigravity 账号', who + btns, hint, 'sj-uarow') + codeRow + '</div>';
+    const ci = el.querySelector('input[data-code]');
+    if (ci) {  // 轮询重画时保住正在输入的内容和焦点
+      ci.value = kv; if (kf) ci.focus();
+      ci.onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); sendCode(); } };
+    }
+    bind(el, {}, {
+      refresh: () => { d.account = Object.assign({}, a, {reading: true}); draw(); load(true); },
+      cancel: () => act('cancel'),
+      code: () => sendCode(),
+      switch: () => {
+        if (confirm('切换 Antigravity 账号？\n会在浏览器里打开 Google 登录页，用另一个账号登录后，工作台和终端里的 agy 都换成新账号，旧对话照样能接着用。')) act('start');
+      },
+    });
+  }
+  draw();
+  load();
 }
 function rAbout() {
   const g = gen;
