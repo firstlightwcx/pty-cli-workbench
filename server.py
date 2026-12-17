@@ -594,6 +594,9 @@ class Conv:
         if not it.get('id'):
             self.n += 1
             it['id'] = 'i%d' % self.n
+        at = getattr(self, 'at', None)
+        if at and 'at' not in it:
+            it['at'] = round(at, 3)  # 12-02：这条记录的时间（秒），界面按它找“你离开后的新内容”
         self.items.append(it)
         out['new'].append(it)
 
@@ -607,6 +610,7 @@ class Conv:
 
     def feed(self, r, out, off=None):
         typ, t = r.get('type'), ts_of(r)
+        self.at = t
         if typ == 'attachment':
             # 回复进行中发的消息：CLI 在下一步工具结果时把它插进当前回复，记录成 queued_command 附件，不是普通用户消息
             a = r.get('attachment')
@@ -1080,6 +1084,7 @@ def projects_payload():
                                        'wt': x.get('wt') or WT_SESS.get(x['sid']),
                                        # 第十三轮 E：一轮结束时间（未读）、上次回复被中断（可继续）
                                        'done_at': MARKS['done_at'].get(x['sid'], 0), 'resumable': x['sid'] in MARKS['interrupted'],
+                                       'intr_at': (MARKS['interrupted'].get(x['sid']) or {}).get('t', 0),  # 12-03：中断的时间（左栏“需要你”排序）
                                        'seen_at': seen_of(x['sid'])},  # 11-29：看过的时间（后台记，各设备同步）
                                       **runner_flags(x['sid']))
                                  for x in keep]})
@@ -1386,6 +1391,15 @@ def mark_seen(sid, t=None):
 
 def seen_of(sid):
     return MARKS['seen_at'].get(sid) or MARKS['seen_at'].get('*', 0)
+
+
+def api_clear_interrupted(b):
+    """12-03：左栏“不用继续”：收起“上次回复被中断”，对话从“需要你”里移走。"""
+    sid = str(b.get('sid') or '')
+    if sid not in MARKS['interrupted']:
+        sid = resolve_sid(sid)
+    clear_interrupted(sid)
+    return {'ok': True}
 
 
 def api_mark_seen(b):
@@ -6342,7 +6356,7 @@ API.update({'turn-changes': CK.api_turn_changes, 'turn-diff': CK.api_turn_diff, 
             'rewind-apply': CK.api_rewind_apply, 'rewind-undo': CK.api_rewind_undo,
             'context-detail': CX.api_context_detail, 'memory-files': CX.api_memory_files, 'file-save': CX.api_file_save,
             'open-apps': CX.api_open_apps, 'open-with': CX.api_open_with, 'mark-unread': CX.api_mark_unread,
-            'mark-seen': api_mark_seen})
+            'mark-seen': api_mark_seen, 'clear-interrupted': api_clear_interrupted})
 import webpick; webpick.setup(PORT, STATIC_DIR, log); API.update({'wp-pick': webpick.api_wp_pick})  # 第十五轮 G：网页预览点选元素（只转发本机回环地址，见 webpick.py）
 import remote as RM; RM.setup(globals())  # 第十六轮 R：Tailscale 远程访问（鉴权、配对、设备、开关、防休眠），见 remote.py
 import providers as PV; PV.setup(globals())  # 第十六轮 P：Codex、Antigravity 对话（providers.py、prov_codex.py、prov_acp.py），接管这两家对话的接口，Claude 不变
@@ -6352,7 +6366,7 @@ import collab as CB; CB.setup(globals())  # 第十七轮 M：多智能体协作�
 import updater as UPD; UPD.register(globals())  # 11-30：设置“关于”的检查更新 / 更新（从 GitHub 拉最新版和本机改动合并），见 updater.py
 
 CTYPES = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
-          '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon'}
+          '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2'}  # woff2：KaTeX 字体
 
 
 class Handler(BaseHTTPRequestHandler):

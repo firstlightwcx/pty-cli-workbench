@@ -114,8 +114,94 @@ const fmtSecs = s => s < 60 ? `${s} 秒` : s < 3600 ? `${Math.floor(s / 60)} 分
 const fmtTok = n => n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1000 ? (n / 1000).toFixed(n >= 1e5 ? 0 : 1) + 'k' : String(n);
 
 /* ================= Markdown ================= */
+/* 12-01：公式。$$…$$、\[…\] 单独成行时是独立公式块；段落里的 $$…$$ 也按独立公式排；$…$、\(…\) 是行内公式。
+   用 KaTeX（static/vendor/katex）排成 HTML；没加载到或公式写错时原样显示成代码。扩展先于 marked 自带规则，代码块、行内代码里的 $ 不受影响。
+   行内 $ 防误判金额：开头后、结尾前不能是空白，结尾 $ 后面不能紧跟数字，中间不能有反引号（“$5 和 $10”不会被当成公式）；
+   公式内容里不能再有 $$（一行写两个 $$…$$ 时分开排） */
+function tex(src, display) {
+  if (!window.katex) return `<code class="math-raw">${esc(src)}</code>`;
+  try { return katex.renderToString(src, {displayMode: display, throwOnError: false, output: 'html', strict: false}); }
+  catch { return `<code class="math-raw">${esc(src)}</code>`; }
+}
+const MATH_BLOCK = {name: 'mathBlock', level: 'block',
+  start(src) { const m = src.match(/(?:^|\n)[ \t]*(?:\$\$|\\\[)/); return m ? m.index + (m[0][0] === '\n' ? 1 : 0) : undefined; },
+  tokenizer(src) {
+    const m = /^[ \t]*\$\$((?:(?!\$\$)[\s\S])+?)\$\$[ \t]*(?:\n+|$)/.exec(src) || /^[ \t]*\\\[((?:(?!\\\])[\s\S])+?)\\\][ \t]*(?:\n+|$)/.exec(src);
+    if (m && m[1].trim()) return {type: 'mathBlock', raw: m[0], text: m[1].trim()};
+  },
+  renderer(t) { return `<div class="math-block">${tex(t.text, true)}</div>\n`; }};
+const MATH_DISPLAY = {name: 'mathDisplay', level: 'inline',
+  start(src) { const i = src.search(/\$\$|\\\[/); return i < 0 ? undefined : i; },
+  tokenizer(src) {
+    const m = /^\$\$((?:(?!\$\$)[\s\S])+?)\$\$/.exec(src) || /^\\\[((?:(?!\\\])[\s\S])+?)\\\]/.exec(src);
+    if (m && m[1].trim()) return {type: 'mathDisplay', raw: m[0], text: m[1].trim()};
+  },
+  renderer(t) { return `<span class="math-block">${tex(t.text, true)}</span>`; }};
+const MATH_INLINE = {name: 'mathInline', level: 'inline',
+  start(src) { const i = src.search(/\$|\\\(/); return i < 0 ? undefined : i; },
+  tokenizer(src) {
+    const m = /^\$(?![\s$])((?:\\.|[^\\$\n`])+?)(?<!\s)\$(?!\d)/.exec(src) || /^\\\(((?:\\.|[^\n`])+?)\\\)/.exec(src);
+    if (m) return {type: 'mathInline', raw: m[0], text: m[1]};
+  },
+  renderer(t) { return tex(t.text, false); }};
+/* 12-01：中文加粗。CommonMark 的规则里，** 紧挨标点、另一侧又是汉字时不算开合（“按**标准模式（1.0）**算”整段不加粗）。
+   只在加粗内容的首尾是标点、符号时接管（正是标准规则会失败的情况），其余照旧交给 marked；
+   扫描闭合 ** 时跳过行内反引号代码与转义，且避免未闭合的 ** 截胡后续正常加粗。 */
+const PUNCT_RE = /[\p{P}\p{S}]/u;
+const OPEN_PAIR = {'(': ')', '[': ']', '{': '}', '（': '）', '【': '】', '《': '》', '「': '」', '『': '』', '“': '”', '‘': '’'};
+function skipCodeSpan(s, i, end) {
+  let j = i;
+  while (j < end && s[j] === '`') j++;
+  const ticks = s.slice(i, j);
+  let k = j;
+  while (k < end) {
+    const p = s.indexOf(ticks, k);
+    if (p < 0 || p >= end) return j;
+    const after = p + ticks.length;
+    if ((p === j || s[p - 1] !== '`') && (after >= end || s[after] !== '`')) return after;
+    k = p + 1;
+  }
+  return j;
+}
+function countStars(s, from, end) {
+  let n = 0, i = from;
+  while (i < end) {
+    if (s[i] === '`') { i = skipCodeSpan(s, i, end); continue; }
+    if (s[i] === '\\' && i + 1 < end) { i += 2; continue; }
+    if (s[i] === '*' && s[i + 1] === '*' && s[i - 1] !== '*' && s[i + 2] !== '*') { n++; i += 2; continue; }
+    i++;
+  }
+  return n;
+}
+const CJK_STRONG = {name: 'cjkStrong', level: 'inline',
+  start(src) { const i = src.indexOf('**'); return i < 0 ? undefined : i; },
+  tokenizer(src) {
+    if (!src.startsWith('**') || src[2] === '*' || !src[2] || /\s/.test(src[2])) return;
+    const nl = src.indexOf('\n'), end = nl < 0 ? src.length : nl;
+    let i = 2, close = -1;
+    while (i < end) {
+      if (src[i] === '`') { i = skipCodeSpan(src, i, end); continue; }
+      if (src[i] === '\\' && i + 1 < end) { i += 2; continue; }
+      if (src[i] === '*' && src[i + 1] === '*' && src[i + 2] !== '*') {
+        if (/\s/.test(src[i - 1]) || src[i - 1] === '*') return;
+        close = i; break;
+      }
+      i++;
+    }
+    if (close < 3) return;
+    const inner = src.slice(2, close);
+    if (!(PUNCT_RE.test(inner[0]) || PUNCT_RE.test(inner.slice(-1)))) return;
+    const restStars = countStars(src, close + 2, end);
+    if (restStars % 2 === 1) {
+      const cp = OPEN_PAIR[inner[0]];
+      if ((cp && !inner.includes(cp)) || /\s/.test(inner)) return;
+    }
+    return {type: 'cjkStrong', raw: src.slice(0, close + 2), tokens: this.lexer.inlineTokens(inner)};
+  },
+  renderer(t) { return `<strong>${this.parser.parseInline(t.tokens)}</strong>`; }};
 if (window.marked) {
   marked.use({gfm: true, renderer: {html(t) { return esc(typeof t === 'string' ? t : (t && (t.text || t.raw)) || ''); }}});
+  marked.use({extensions: [MATH_BLOCK, MATH_DISPLAY, MATH_INLINE, CJK_STRONG]});
 }
 /* 11-23：agy（Antigravity）回复里的文件链接写成 file:///Users/…，DOMPurify 默认不放行 file: 协议，会把 href 整个删掉，
    链接看着是蓝的却点不动；图片 src 同理。清洗前先把 file:// 换成普通绝对路径，后面照常走侧栏预览和 /file 取图。 */
@@ -1008,7 +1094,7 @@ function load(d, anchor) {
   renderSide();
   showModal();
   if (!same || keep.focus) input.focus();
-  hook('Load', d);
+  hook('Load', d, anchor);  // 12-02：带上定位（搜索跳转时 ux-c.js 不再滚到“离开后的新内容”）
 }
 async function openSession(sid, q) {
   if (!sid) return;
