@@ -99,10 +99,20 @@ class AiHubControlTest(unittest.TestCase):
                         with open(path, 'w') as f:
                             f.write(content)
                         os.chmod(path, 0o755)
+                    path_env = fake + ':/usr/bin:/bin'
+                    if not args:  # macOS 原生 App 没有加载用户 shell 的 PATH
+                        nvm = os.path.join(root, '.nvm')
+                        os.makedirs(os.path.join(nvm, 'alias'))
+                        with open(os.path.join(nvm, 'alias', 'default'), 'w') as f:
+                            f.write('24.22.1\n')
+                        for tool, directory in [('node', '.nvm/versions/node/v24.22.1/bin'),
+                                                ('pnpm', 'Library/pnpm')]:
+                            os.makedirs(os.path.join(root, directory))
+                            os.rename(os.path.join(fake, tool), os.path.join(root, directory, tool))
                     result = subprocess.run(
                         [os.path.join(ROOT, 'ai_hub', 'start.sh'), *args],
                         capture_output=True, text=True, timeout=10,
-                        env=dict(os.environ, PATH=fake + ':/usr/bin:/bin', FAKE_LOG=log,
+                        env=dict(HOME=root, PATH=path_env, FAKE_LOG=log,
                                  AI_HUB_PIDFILE=os.path.join(root, 'host.pid'), AI_HUB_DSH_HOME=os.path.join(root, 'dsh')),
                     )
                     self.assertEqual(result.returncode, 0, result.stderr)
