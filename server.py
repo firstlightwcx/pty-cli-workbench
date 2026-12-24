@@ -3339,7 +3339,7 @@ def resolve_path(path, cwd, sid=None):
     if p.startswith('file://'):
         p = urlparse(p).path
     p = unquote(p)
-    p = re.sub(r'#L\d+(-L?\d+)?$', '', p)
+    p = re.sub(r'#[^/\\]*$', '', p)  # Markdown 锚点 / #L行号：a.md#section、a.md#L12-L20 → a.md；目录名里的 # 不受影响
     p = re.sub(r':\d+(-\d+)?(:\d+)?$', '', p)
     p = os.path.expanduser(p)
     rel = None if os.path.isabs(p) else p
