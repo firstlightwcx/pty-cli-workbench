@@ -892,9 +892,10 @@ function renderSide() {
   for (const p of S.projects) nameCount[p.name] = (nameCount[p.name] || 0) + 1;
   /* 11-11：归档的项目和归档的对话都放到底部“已归档”区（原来的“其他”分组和“已归档”开关不再用） */
   const sf = window.CWB && CWB.sideFilter;  // 第十五轮 F2：左栏状态筛选（进行中 / 等我确认 / 未读，ux-l.js），只影响显示
-  const match = s => (!f || s.title.toLowerCase().includes(f)) && (!sf || sf(s));
-  const visible = s => !s.archived && match(s);
-  for (const p of S.projects) for (const s of p.sessions) { if (s.archived && !p.hidden) archCount++; if (s.pinned && !p.hidden && visible(s)) pinned.push(s); }
+  const matchProject = p => !!f && (p.name.toLowerCase().includes(f) || p.cwd.toLowerCase().includes(f));
+  const match = (s, p) => (!f || matchProject(p) || s.title.toLowerCase().includes(f)) && (!sf || sf(s));
+  const visible = (s, p) => !s.archived && match(s, p);
+  for (const p of S.projects) for (const s of p.sessions) { if (s.archived && !p.hidden) archCount++; if (s.pinned && !p.hidden && visible(s, p)) pinned.push(s); }
   if (pinned.length) {
     pinned.sort((a, b) => a.pinned - b.pinned);
     const g = document.createElement('div'); g.className = 'group';
@@ -906,14 +907,14 @@ function renderSide() {
   for (const p of S.projects) {
     if (p.hidden) {  // 归档的项目：整组进“已归档”
       archCount++;
-      const ss = p.sessions.filter(match);
-      if ((!f && !sf) || ss.length || (!sf && p.name.toLowerCase().includes(f))) archived.push([p, ss]);
+      const ss = p.sessions.filter(s => match(s, p));
+      if ((!f && !sf) || ss.length || (!sf && matchProject(p))) archived.push([p, ss]);
       continue;
     }
-    const arch = p.sessions.filter(s => s.archived && match(s));
+    const arch = p.sessions.filter(s => s.archived && match(s, p));
     if (arch.length) archived.push([Object.assign({}, p, {archKey: true}), arch]);  // 没归档的项目里归档的对话
-    const ss = p.sessions.filter(s => !s.pinned && visible(s));
-    if ((f || sf) && !ss.length && (sf || !p.name.toLowerCase().includes(f))) continue;
+    const ss = p.sessions.filter(s => !s.pinned && visible(s, p));
+    if ((f || sf) && !ss.length && (sf || !matchProject(p))) continue;
     box.appendChild(projectGroup(p, ss, f || (sf ? ' ' : ''), nameCount));
   }
   if (archived.length) {
@@ -936,6 +937,10 @@ function renderSide() {
       g.appendChild(a);
     }
     box.appendChild(g);
+  }
+  if (f && !box.childElementCount) {
+    const empty = document.createElement('div'); empty.className = 'pempty';
+    empty.textContent = '没有匹配的项目或对话'; box.appendChild(empty);
   }
   box.scrollTop = top;
   const sa = $('#showArch');
@@ -981,7 +986,8 @@ function findSession(sid) {
 }
 let searchTimer = null;
 $('#filter').addEventListener('input', e => {
-  S.filter = e.target.value; renderSide();
+  $('#projects').scrollTop = 0;
+  S.filter = e.target.value; S.hits = []; renderSide();
   clearTimeout(searchTimer);
   const q = S.filter.trim();
   if (q.length < 2) { S.hits = []; return; }

@@ -566,8 +566,8 @@ function renderHome() {
   homeKey = (S.cur || '') + '|' + cwd;
   below.innerHTML = '';
   const fc = btn('h-chip h-proj', IC.folder + `<span>${esc(cwd ? base(cwd) : '选择文件夹')}</span>` + IC.chev);
-  fc.id = 'hProj'; fc.title = cwd ? '项目文件夹：' + tilde(cwd) : '选择项目文件夹'; fc.setAttribute('aria-haspopup', 'menu');
-  fc.onclick = () => (P && P.kind === 'proj') ? closePop(true) : openPop('proj', fc, renderProjPop, {cls: 'h-projm', dir: 'down', maxH: 360});
+  fc.id = 'hProj'; fc.title = cwd ? '项目文件夹：' + tilde(cwd) : '选择项目文件夹'; fc.setAttribute('aria-haspopup', 'dialog');
+  fc.onclick = () => (P && P.kind === 'proj') ? closePop(true) : openPop('proj', fc, renderProjPop, {cls: 'h-projm', role: 'dialog', focusSel: 'input', dir: 'down', maxH: 360});
   below.appendChild(fc);
   if (S.phrases.length) below.appendChild(mk('span', 'h-bsep'));
   for (const p of S.phrases.slice(0, 4)) {
@@ -585,10 +585,33 @@ function fillInput(t) {
 }
 function renderProjPop(el) {
   const cw = homeCwd(), list = projList();
-  if (!list.length) el.appendChild(noteEl('还没有项目文件夹'));
-  for (const p of list) el.appendChild(mi({label: p.name, desc: tilde(p.cwd), check: samePath(p.cwd, cw), key: 'p:' + p.cwd, cls: 'h-one',
-    fn: () => { closePop(true); pickFolder(p.cwd); }}));
-  el.append(sepEl(), mi({label: '添加文件夹…', icon: IC.folderPlus, fn: addFolder}));
+  const search = mk('input'), menu = mk('div', 'h-proj-list');
+  el.setAttribute('aria-label', '选择项目文件夹');
+  search.type = 'search'; search.placeholder = '搜索项目名称或路径'; search.setAttribute('aria-label', search.placeholder);
+  search.autocomplete = 'off'; search.spellcheck = false; search.dataset.nav = '';
+  menu.setAttribute('role', 'menu');
+  const empty = noteEl(list.length ? '没有匹配的项目' : '还没有项目文件夹');
+  const rows = list.map(p => {
+    const path = tilde(p.cwd);
+    const item = mi({label: p.name, desc: path, check: samePath(p.cwd, cw), key: 'p:' + p.cwd, cls: 'h-one',
+      fn: () => { closePop(true); pickFolder(p.cwd); }});
+    menu.appendChild(item);
+    return {item, text: [p.name, p.cwd, path].join('\n').toLowerCase()};
+  });
+  empty.hidden = !!rows.length;
+  menu.append(empty, sepEl(), mi({label: '添加文件夹…', icon: IC.folderPlus, fn: addFolder}));
+  el.append(search, menu);
+  search.oninput = () => {
+    const q = search.value.trim().toLowerCase();
+    for (const {item, text} of rows) item.hidden = !text.includes(q);
+    empty.hidden = rows.some(r => !r.item.hidden);
+    menu.scrollTop = 0;
+    placePop(el, P.anchor, P.opt);
+  };
+  search.onkeydown = e => {
+    if (e.isComposing || e.key === 'Home' || e.key === 'End') { e.stopPropagation(); return; }
+    if (e.key === 'Enter' && search.value.trim()) { e.preventDefault(); rows.find(r => !r.item.hidden)?.item.click(); }
+  };
 }
 async function addFolder() {
   closePop(false);
