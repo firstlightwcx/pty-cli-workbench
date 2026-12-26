@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 const profile = await mkdtemp(join(tmpdir(), 'cwb-git-ui-'));
 const historyMode = process.argv.includes('--history');
 const searchMode = process.argv.includes('--search');
+const usageMode = process.argv.includes('--usage');
 const server = spawn('.venv/bin/python', ['-B', '-I', historyMode ? 'tests/test_local_history.py' : 'tests/test_git_projects.py', '--serve'], {stdio:['ignore','pipe','pipe']});
 let browser, socket, stderr = '';
 server.stderr.on('data', b => { stderr += b; });
@@ -46,6 +47,24 @@ try {
   await call('Emulation.setDeviceMetricsOverride',{width:1440,height:960,deviceScaleFactor:1,mobile:false});
   await call('Page.addScriptToEvaluateOnNewDocument',{source:
     `localStorage.setItem('cwb.q.mode','"project"');localStorage.setItem('cwb.expanded',${JSON.stringify(JSON.stringify([fx.project,fx.web].filter(Boolean)))});localStorage.setItem('cwb.pref.startup','"new"');`});
+  if (usageMode) await call('Page.addScriptToEvaluateOnNewDocument',{source:`
+    localStorage.setItem('cwb.uu.prov','"codex"');
+    localStorage.setItem('cwb.uu.range','"today"');
+    const realFetch = window.fetch.bind(window);
+    window.fetch = async (url, options) => {
+      if (!['/api/usage','/api/usage-summary'].includes(url)) return realFetch(url,options);
+      const {range,legacy,claudeScope} = JSON.parse(options.body);
+      const stats = {
+        claude:{requests:claudeScope === 'wb' ? 1 : 3,tokens:10000,cost:0.42},
+        codex:{requests:26,tokens:1090000,cost:null}, agy:{requests:2,tokens:100000,cost:null}
+      };
+      const today = stats[legacy || 'claude'];
+      if (url === '/api/usage-summary') return Response.json({today});
+      const inRange = k => range === 'today' ? k : {...k,requests:99};
+      const kpi = inRange(today);
+      const providers = legacy ? undefined : Object.entries(stats).map(([id,k])=>({id,kpi:inRange(k)}));
+      return Response.json({range,today,kpi,providers});
+    };`});
   await call('Page.navigate',{url:`http://127.0.0.1:${fx.port}/?t=${fx.token}`});
   const evaluate = async expression => {
     const r = await call('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});
@@ -61,7 +80,30 @@ try {
     await evaluate(`${repoButton(cwd)}.click()`);
     await wait(`CWB.pane.R.review?.top===${JSON.stringify(cwd)}`);
   };
-  if (searchMode) {
+  if (usageMode) {
+    const summary = `document.querySelector('#hUse').textContent`;
+    const pick = (key,value) => evaluate(`document.querySelector('.sj-body [data-k="${key}"] [data-v="${value}"]').click()`);
+    await wait(`window.CWB?.uu && ${summary} === '今天 26 次请求 · 1.1M Token'`);
+    assert.ok(await evaluate(`document.querySelector('#hUse').scrollWidth <= document.querySelector('#hUse').clientWidth`));
+    await evaluate(`document.querySelector('#hMe').click()`);
+    await wait(`document.querySelector('.sj-kpi .v')?.textContent === '26'`);
+    await pick('range','7d');
+    await wait(`document.querySelector('.sj-kpi .v')?.textContent === '99'`);
+    assert.equal(await evaluate(summary),'今天 26 次请求 · 1.1M Token');
+    await pick('uprov','agy');
+    await wait(`${summary} === '今天 2 次请求 · 100K Token'`);
+    await pick('uprov','claude');
+    await wait(`${summary} === '今天 3 次请求 · $0.42'`);
+    await pick('ucscope','wb');
+    await wait(`${summary} === '今天 1 次请求 · $0.42'`);
+    await pick('uprov','all');
+    await wait(`${summary}.startsWith('今天 29 次请求 · ')`);
+    await pick('urange','today');
+    await pick('ucscope','all');
+    await wait(`${summary}.startsWith('今天 31 次请求 · ')`);
+    assert.deepEqual(errors,[]);
+    console.log('通过：侧栏今日用量与设置一致，覆盖启动、订阅 Token、估算费用、跨时段、切换提供方、Claude 范围及全部合计');
+  } else if (searchMode) {
     await wait('window.CWB?.S?.projects?.length');
     await evaluate(`(() => {
       const session = (sid, title, extra = {}) => ({sid, title, mtime: Date.now() / 1000, ...extra});
