@@ -40,6 +40,8 @@ CONV_DIR = os.path.join(DATA_DIR, 'conv')
 IDLE_REAP = float(os.environ.get('CWB_PROV_IDLE') or 600)  # 提供方进程全部空闲这么久就回收（测试可调短）
 STOP_GRACE = float(os.environ.get('CWB_PROV_STOP_GRACE') or 20)  # 复核修复 4：点停止后对方这么久还没结束这一轮，工作台这边结束（测试可调短）
 LIVE_MAX, LIVE_STEP, LIVE_FULL = 6000, 2000, 2.0  # 复核修复 7：实时预览只推末尾一屏（和 Claude 一样最多 6000 字），平时只推增量，每 2 秒一次整段
+PUSH_INTERVAL = 0.04  # 流式正文、转圈文字推送最小间隔（约 25fps，首包立即推）
+WAKE = threading.Event()
 LABEL = {'codex': 'Codex', 'agy': 'Antigravity'}
 CONVS = {}            # sid -> PConv
 ADAPTERS = {}         # 'codex' / 'agy' -> 适配器
@@ -66,6 +68,10 @@ def emit(ev):
         NS['BUS'].emit(ev)
     except Exception:
         pass
+
+
+def wake():
+    WAKE.set()
 
 
 def now():
@@ -108,6 +114,7 @@ class PConv:
         self.loaded = True         # 复核修复 7：启动时只读对话信息，条目等打开时再读（ensure_loaded）
         self.first_user = ''       # 没读条目时用来当标题
         self.lp = ('', 0, 0.0)     # 上次推给界面的实时预览：(全文, 起点, 上次整段推送的时间)
+        self.last_push = 0.0       # 上次 push_state 的单调时钟，用于流式 40ms 节流
 
     # ---- 记录
     def write(self, row):
@@ -277,10 +284,10 @@ class PConv:
     def attention(self):
         return any(e['req'].get('sid') == self.sid for e in list(NS['PERMS'].values()))
 
-    def live_view(self):
+    def live_view(self, text=None):
         """复核修复 7：实时预览只给末尾一屏。起点按 2000 字一档往后挪，再对齐到下一个换行，
         这样起点不会每次都变（界面按开头认是不是同一段），增量也能接上。"""
-        t = self.live if self.busy else ''
+        t = (self.live if self.busy else '') if text is None else text
         if len(t) <= LIVE_MAX:
             return 0, t
         frm = ((len(t) - LIVE_MAX) // LIVE_STEP + 1) * LIVE_STEP
@@ -289,36 +296,39 @@ class PConv:
             frm = nl + 1
         return frm, t[frm:]
 
-    def public_state(self):
+    def public_state(self, live=None):
         a = ADAPTERS.get(self.prov)
         o = self.opts()
-        frm, lv = self.live_view()
+        cur = (self.live if self.busy else '') if live is None else live
+        frm, lv = self.live_view(cur)
         alive = bool(self.attached or self.busy or self.queue)
         return {'alive': alive, 'ready': True, 'busy': bool(self.busy), 'spinner': self.spin if self.busy else '', 'status': '',
                 'mode': o.get('mode') or 'default', 'effort': o.get('effort') or '', 'dialog': None,
                 'attention': self.attention(), 'sid': self.sid, 'turn': bool(self.busy), 'notice': '', 'since': NS['SL'].eff_since(self.since),
                 'dirs': [], 'done_at': NS['MARKS']['done_at'].get(self.sid, 0), 'ctx': None, 'pending': None,
-                'live': lv, 'liveFrom': frm, 'liveEnd': len(self.live) if lv else 0, 'bg': 0, 'exit': None, 'prov': self.prov,
+                'live': lv, 'liveFrom': frm, 'liveEnd': len(cur) if lv else 0, 'bg': 0, 'exit': None, 'prov': self.prov,
                 'provLabel': LABEL.get(self.prov, self.prov), 'queued': len(self.queue),
                 'native': self.meta.get('native') or '', 'pvctx': self.ctx, 'model': (a.cur_model(self) if a else '') or '',
                 'pvcur': a.live_opts(self) if a and hasattr(a, 'live_opts') else {}}  # 会话当前的模型、思考强度、模式（药丸显示）
 
     def push_state(self, sessions=False):
-        st = self.public_state()
-        full, frm0, t_full = self.lp
-        cur = self.live if self.busy else ''
-        if cur and full and st['liveFrom'] == frm0 and cur.startswith(full) and time.time() - t_full < LIVE_FULL:
-            # 复核修复 7：正文只是往后长了，只推新增的部分（界面 ux-v.js 接到上次的后面）
-            ev = dict(st, liveAdd=cur[len(full):], liveAt=len(full))
-            ev.pop('live', None)
-            self.lp = (cur, frm0, t_full)
-        else:
-            ev = st
-            self.lp = (cur, st['liveFrom'], time.time())
-        emit({'type': 'runner', 'sid': self.sid, 'state': ev})
-        if sessions:
-            emit({'type': 'sessions'})
-        self.dirty = False
+        with self.lock:
+            self.dirty = False
+            cur = self.live if self.busy else ''
+            st = self.public_state(live=cur)
+            full, frm0, t_full = self.lp
+            if cur and full and st['liveFrom'] == frm0 and cur.startswith(full) and time.time() - t_full < LIVE_FULL:
+                # 复核修复 7：正文只是往后长了，只推新增的部分（界面 ux-v.js 接到上次的后面）
+                ev = dict(st, liveAdd=cur[len(full):], liveAt=len(full))
+                ev.pop('live', None)
+                self.lp = (cur, frm0, t_full)
+            else:
+                ev = st
+                self.lp = (cur, st['liveFrom'], time.time())
+            self.last_push = time.monotonic()
+            emit({'type': 'runner', 'sid': self.sid, 'state': ev})
+            if sessions:
+                emit({'type': 'sessions'})
 
     # ---- 一轮
     def claim(self):
@@ -396,23 +406,31 @@ class PConv:
         self.last_usage = row
         if reason == 'interrupted':
             self.add({'k': 'note', 'text': '已中断'})  # 和 Claude 一样：结束行显示“已中断”（server 重启导致的也是，免得显示成“已完成”）
-        self.turn = None
-        self.busy, self.since, self.live, self.spin = False, 0.0, '', ''
+        stopped = reason == 'interrupted' and why == 'user'
+        next_turn = None
+        do_unsent = False
+        with self.lock:
+            self.turn = None
+            self.busy, self.since, self.live, self.spin = False, 0.0, '', ''
+            if self.queue and reason != 'error' and not stopped:
+                kw = {}
+                if a and a.caps(self).get('mergeQueue') and len(self.queue) > 1:
+                    q, self.queue = list(self.queue), []  # 12-01：Antigravity 一条一轮开销大，排队的几条合成一条发（和 agy 自己的做法一致）
+                    text, images = merge_queue(q)
+                    kw['merged'] = len(q)
+                else:
+                    text, images = self.queue.pop(0)
+                self.claim()  # 原子占住下一轮，避免 busy=False 窗口期被并发 api_send 撞车
+                next_turn = (text, images, kw)
+            elif self.queue:
+                do_unsent = True
         if reason != 'interrupted' or why != 'shutdown':
             NS['mark_done'](self.sid)  # 沿用未读：一轮结束的时间
         self.push_state(sessions=True)
-        stopped = reason == 'interrupted' and why == 'user'
-        if self.queue and reason != 'error' and not stopped:
-            kw = {}
-            if a and a.caps(self).get('mergeQueue') and len(self.queue) > 1:
-                q, self.queue = list(self.queue), []  # 12-01：Antigravity 一条一轮开销大，排队的几条合成一条发（和 agy 自己的做法一致）
-                text, images = merge_queue(q)
-                kw['merged'] = len(q)
-            else:
-                text, images = self.queue.pop(0)
-            self.claim()  # 先占住，免得这时用户发的消息另开一轮
+        if next_turn:
+            text, images, kw = next_turn
             threading.Thread(target=start_turn, args=(self, text, images), kwargs=kw, daemon=True).start()
-        elif self.queue:
+        elif do_unsent:
             self.unsent(stopped)
 
     def unsent(self, stopped=False):
@@ -434,13 +452,17 @@ class PConv:
         self.push_state()
 
     def set_live(self, text):
-        self.live = text
-        self.dirty = True
+        with self.lock:
+            self.live = text
+            self.dirty = True
+        WAKE.set()
 
     def set_spin(self, text):
-        if self.spin != text:
-            self.spin = text
-            self.dirty = True
+        with self.lock:
+            if self.spin != text:
+                self.spin = text
+                self.dirty = True
+                WAKE.set()
 
 
 # ---------------------------------------------------------------- 对话表
@@ -718,6 +740,8 @@ def payload(c, b=None):
     hid = max(0, len(items) - NS['window_lim'](items, b))
     toc, chg = NS['hidden_index'](items[:hid])
     a = ADAPTERS.get(c.prov)
+    with c.lock:
+        queued = [{'text': t, 'imgs': list(ims)} for t, ims in c.queue]
     return {'sid': c.sid, 'cwd': c.cwd, 'title': c.title(), 'items': items[hid:], 'hidden': hid, 'toc': toc, 'chg': chg,
             'runner': c.public_state(), 'model': (a.cur_model(c) if a else '') or None,
             'recent': bool(isinstance(c, LocalCodex) and not os.path.exists(c.path) and c.history_sig
@@ -725,7 +749,7 @@ def payload(c, b=None):
             'opts': c.opts(), 'perms': [e['req'] for e in list(NS['PERMS'].values()) if e['req'].get('sid') == c.sid],
             'open': False, 'mtime': c.mtime, 'exit': None, 'interrupted': NS['MARKS']['interrupted'].get(c.sid),
             'compacts': [], 'prov': c.prov, 'provLabel': LABEL.get(c.prov, c.prov), 'native': c.meta.get('native') or '',
-            'pvCmds': c.cmds, 'pvCaps': a.caps(c) if a else {}}
+            'pvCmds': c.cmds, 'pvCaps': a.caps(c) if a else {}, 'queued': queued}
 
 
 def api_prov_new(b):
@@ -783,12 +807,17 @@ def api_send(b):
     if images and not a.caps(c).get('image', False):
         raise ValueError(LABEL[c.prov] + ' 这边不支持发送图片')
     NS['clear_interrupted'](c.sid)
-    if c.busy or c.queue:
-        c.queue.append((text, images))
+    with c.lock:
+        if c.busy or c.queue:
+            c.queue.append((text, images))
+            queued = True
+        else:
+            c.claim()  # 先占住，免得连点两次开出两轮（begin_turn 里正式开始）；停止标记在这里重置
+            queued = False
+    if queued:
         c.push_state()
         now = bool(a.send_now(c)) if b.get('now') else False  # 12-02：now＝已插进当前回复；没插进去的界面留“排队中”
         return {'ok': True, 'queued': True, 'now': now}
-    c.claim()  # 先占住，免得连点两次开出两轮（begin_turn 里正式开始）；停止标记在这里重置
     threading.Thread(target=start_turn, args=(c, text, images), daemon=True).start()
     return {'ok': True}
 
@@ -813,8 +842,9 @@ def api_send_now(b):
 
 def api_unqueue(b):
     c = get(b.get('sid') or '')
-    n = len(c.queue)
-    c.queue.clear()
+    with c.lock:
+        n = len(c.queue)
+        c.queue.clear()
     c.push_state()
     return {'ok': True, 'n': n}
 
@@ -1276,24 +1306,38 @@ def _wrap(API, name, fn):
 
 
 def loop():
-    """后台：每 0.15 秒把有变化的运行状态推给界面（流式正文、转圈文字）；每 5 秒检查空闲回收；
+    """后台：收到流式输出时立即唤醒并按 ~40ms 节奏把有变化的运行状态推给界面；每 5 秒检查空闲回收；
     有对话在忙时刷新 BUS.last_seen，免得 server 按“30 分钟没有窗口连接”退出时把它们断掉。"""
-    k = 0
+    last_slow = time.monotonic()
+    last_tick = 0.0
     while True:
-        time.sleep(0.15)
-        k += 1
+        WAKE.clear()
+        now_m = time.monotonic()
+        next_wait = 0.15
         for c in list(CONVS.values()):
-            if c.dirty:
+            if not c.dirty:
+                continue
+            rem = PUSH_INTERVAL - (now_m - c.last_push)
+            if rem <= 0:
                 try:
                     c.push_state()
                 except Exception:
                     pass
-        for a in ADAPTERS.values():
-            try:
-                a.tick()
-            except Exception as e:
-                log('后台循环出错', repr(e))
-        if k % 33 == 0:
+            elif rem < next_wait:
+                next_wait = rem
+        if now_m - last_tick >= 0.05:
+            last_tick = now_m
+            for a in ADAPTERS.values():
+                try:
+                    a.tick()
+                except Exception as e:
+                    log('后台循环出错', repr(e))
+        elif busy_list():
+            rem = 0.05 - (now_m - last_tick)
+            if rem < next_wait:
+                next_wait = rem
+        if now_m - last_slow >= 5.0:
+            last_slow = now_m
             for c in list(CONVS.values()):
                 if isinstance(c, LocalCodex) and c.loaded and not c.busy and not os.path.exists(c.path):
                     try:
@@ -1312,6 +1356,7 @@ def loop():
                     a.maybe_reap(IDLE_REAP)
                 except Exception as e:
                     log('回收进程出错', repr(e))
+        WAKE.wait(timeout=max(0.005, next_wait))
 
 
 # ---------------------------------------------------------------- 协议进程（两家共用）：一行一个 JSON-RPC 消息
@@ -1579,6 +1624,7 @@ class Adapter:
         for c in self.convs():
             c.attached = False
             c.dirty = True
+        WAKE.set()
         threading.Thread(target=r.close, daemon=True).start()
 
     def on_proc_exit(self, rpc, code):

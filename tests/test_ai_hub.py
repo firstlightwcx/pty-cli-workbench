@@ -81,6 +81,58 @@ class AiHubControlTest(unittest.TestCase):
                     AH.api_stop({})
             self.assertNotIn('sensitive-output', str(caught.exception))
 
+    def test_start_preflight_reports_missing_plugin_and_pnpm(self):
+        with tempfile.TemporaryDirectory() as parent:
+            root = os.path.join(parent, 'pty-cli-workbench')
+            os.makedirs(os.path.join(root, 'ai_hub'))
+            AH.NS['ROOT'] = root
+            with mock.patch.object(AH, 'status', return_value={'ready': False}), mock.patch.dict(os.environ, {}, clear=True):
+                with self.assertRaises(ValueError) as missing_plugin:
+                    AH.api_start({})
+            self.assertIn('dsh-mobile-plugin', str(missing_plugin.exception))
+
+            plugin = os.path.join(parent, 'dsh-mobile-plugin')
+            os.makedirs(plugin)
+            open(os.path.join(plugin, 'host.js'), 'w').close()
+            open(os.path.join(plugin, 'package.json'), 'w').close()
+            with mock.patch.object(AH, 'status', return_value={'ready': False}), \
+                    mock.patch.dict(os.environ, {'PATH': '/usr/bin'}, clear=True), \
+                    mock.patch.object(AH.shutil, 'which', side_effect=lambda cmd, path=None: '/opt/homebrew/bin/node' if cmd == 'node' else None):
+                with self.assertRaises(ValueError) as missing_pnpm:
+                    AH.api_start({})
+            self.assertIn('pnpm', str(missing_pnpm.exception))
+
+    def test_script_env_uses_login_env_path(self):
+        AH.NS['LOGIN_ENV'] = {'PATH': '/opt/homebrew/bin:/usr/bin', 'HOME': '/tmp/home', 'PRIVATE_KEY': 'not-for-plugin'}
+        with mock.patch.dict(os.environ, {'PATH': '/usr/bin', 'AI_HUB_PLUGIN_DIR': '/tmp/custom-plugin'}, clear=True):
+            env = AH.script_env()
+        self.assertEqual(env['PATH'], '/opt/homebrew/bin:/usr/bin')
+        self.assertEqual(env['AI_HUB_PLUGIN_DIR'], '/tmp/custom-plugin')
+        self.assertEqual(env['CWB_PORT'], '47821')
+        self.assertNotIn('PRIVATE_KEY', env)
+
+    def test_preflight_checks_homebrew_and_local_fallback_paths(self):
+        with tempfile.TemporaryDirectory() as parent:
+            root = os.path.join(parent, 'pty-cli-workbench')
+            os.makedirs(os.path.join(root, 'ai_hub'))
+            plugin = os.path.join(parent, 'dsh-mobile-plugin')
+            os.makedirs(plugin)
+            open(os.path.join(plugin, 'host.js'), 'w').close()
+            open(os.path.join(plugin, 'package.json'), 'w').close()
+            AH.NS['ROOT'] = root
+            seen = []
+
+            def fake_which(cmd, path=None):
+                seen.append((cmd, path))
+                return f'/opt/homebrew/bin/{cmd}'
+
+            with mock.patch.object(AH.shutil, 'which', side_effect=fake_which):
+                AH.preflight_start({'PATH': '/usr/bin'})
+            self.assertEqual(len(seen), 2)
+            for _, p in seen:
+                self.assertIn('/opt/homebrew/bin', p.split(os.pathsep))
+                self.assertIn('/usr/local/bin', p.split(os.pathsep))
+
 
     def test_start_transport_flags(self):
         for args, expected in [([], '0'), (['--offline'], '1'), (['--all-transports'], '0')]:
@@ -99,6 +151,10 @@ class AiHubControlTest(unittest.TestCase):
                         with open(path, 'w') as f:
                             f.write(content)
                         os.chmod(path, 0o755)
+                    plugin = os.path.join(root, 'dsh-mobile-plugin')
+                    os.makedirs(os.path.join(plugin, 'lib/mobile/workbench'))
+                    for file in ('host.js', 'package.json', 'lib/mobile/workbench/config.js', 'lib/mobile/workbench/proxy.js'):
+                        open(os.path.join(plugin, file), 'w').close()
                     path_env = fake + ':/usr/bin:/bin'
                     if not args:  # macOS 原生 App 没有加载用户 shell 的 PATH
                         nvm = os.path.join(root, '.nvm')
@@ -109,10 +165,11 @@ class AiHubControlTest(unittest.TestCase):
                                                 ('pnpm', 'Library/pnpm')]:
                             os.makedirs(os.path.join(root, directory))
                             os.rename(os.path.join(fake, tool), os.path.join(root, directory, tool))
+                        AH.preflight_start({'HOME': root, 'PATH': path_env, 'AI_HUB_PLUGIN_DIR': plugin})
                     result = subprocess.run(
                         [os.path.join(ROOT, 'ai_hub', 'start.sh'), *args],
                         capture_output=True, text=True, timeout=10,
-                        env=dict(HOME=root, PATH=path_env, FAKE_LOG=log,
+                        env=dict(HOME=root, PATH=path_env, FAKE_LOG=log, AI_HUB_PLUGIN_DIR=plugin,
                                  AI_HUB_PIDFILE=os.path.join(root, 'host.pid'), AI_HUB_DSH_HOME=os.path.join(root, 'dsh')),
                     )
                     self.assertEqual(result.returncode, 0, result.stderr)

@@ -787,8 +787,14 @@ def claude_session_env(sid):
     env = dict(LOGIN_ENV)
     info = INDEX.get(sid) if sid else None
     if info and info.get('path'):
-        # 续接历史时使用记录所属的配置目录，避免自定义目录与默认目录混用。
-        env['CLAUDE_CONFIG_DIR'] = os.path.dirname(os.path.dirname(os.path.dirname(info['path'])))
+        # 只有真正来自自定义配置目录的历史才设置 CLAUDE_CONFIG_DIR；
+        # 默认目录（~/.claude）下不能显式设 CLAUDE_CONFIG_DIR，否则 Claude Code 会改读
+        # ~/.claude/.claude.json 而不是原生的 ~/.claude.json，导致重新引导并生成新设备 ID。
+        cfg_dir = os.path.dirname(os.path.dirname(os.path.dirname(info['path'])))
+        if os.path.realpath(cfg_dir) == os.path.realpath(os.path.dirname(PROJECTS_DIR)):
+            env.pop('CLAUDE_CONFIG_DIR', None)
+        else:
+            env['CLAUDE_CONFIG_DIR'] = cfg_dir
     return env
 
 
@@ -1265,15 +1271,64 @@ def live_text(lines, top, cols=None):
     return s[-6000:]
 
 
+def queued_on_screen(lines):
+    """提取 Claude CLI 终端屏幕上排队中的消息（位于“ctrl+x ctrl+s to send now”上方紧挨着的 ❯ 块）。"""
+    h = next((i for i in range(len(lines) - 1, -1, -1) if 'ctrl+x ctrl+s to send now' in lines[i]), None)
+    if h is None:
+        return []
+    blocks, cur = [], []
+    for k in range(h - 1, max(-1, h - 60), -1):
+        l = lines[k]
+        if l.startswith('❯'):
+            txt = l[1:].strip()
+            if cur:
+                txt = '\n'.join([txt] + list(reversed(cur))).strip()
+                cur = []
+            if txt:
+                blocks.append(txt)
+        elif l.startswith('  ') and not l.strip().startswith('⎿'):
+            s = l.strip()
+            if s:
+                cur.append(s)
+        elif not l.strip():
+            if blocks:
+                break
+        else:
+            break
+    blocks.reverse()
+    return blocks
+
+
 def parse_dialog(lines):
     cur = None
     for i, l in enumerate(lines):
         if l.lstrip().startswith('❯'):
             cur = i
     if cur is None:
-        return None
+        # Claude Code 首次引导等“Press Enter to continue”单步确认屏（没有 ❯ 选项）
+        pi = next((i for i in range(len(lines) - 1, -1, -1) if re.match(r'^Press Enter to continue\b', lines[i].strip(), re.I)), None)
+        if pi is None:
+            return None
+        text = [lines[i].strip() for i in range(0, pi) if lines[i].strip()][-12:]
+        if not text:
+            return None
+        did = hashlib.sha1(('continue\n' + '\n'.join(text[-3:])).encode('utf-8')).hexdigest()[:12]
+        return {'text': '\n'.join(text), 'options': [{'label': '继续（Enter）', 'desc': ''}], 'cur': 0,
+                'hint': lines[pi].strip(), 'kind': 'generic', 'id': did, 'ask_first': False}
     l = lines[cur]
     col = len(l) - len(l.lstrip()) + 2
+    # 选中项或相邻项带勾选/圆点标记（如“❯ ✔ Auto (match terminal)”）时，未标记项缩进多两格以对齐文字
+    marks = ('✔', '✓', '●', '◉', '○')
+    has_mark = lambda s: len(s) > col + 1 and s[col] in marks and s[col + 1] == ' '
+    checked = has_mark(l) or (
+        len(l) > col + 2 and l[col:col + 2] == '  ' and l[col + 2] != ' '
+        and any(has_mark(lines[j]) for j in range(max(0, cur - 10), min(len(lines), cur + 10)))
+    )
+    # 旧版主题页未勾选项紧跟光标列，新版才为勾选符额外缩进两格。
+    compact_theme = checked and has_mark(l) and any(THEME_ONBOARDING in line for line in lines[:cur]) and any(
+        0 <= j < len(lines) and len(lines[j]) > col and not lines[j][:col].strip() and lines[j][col] != ' '
+        for j in (cur - 1, cur + 1))
+    tcol = col + 2 if checked and not compact_theme else col
 
     def kind(i):
         s = lines[i]
@@ -1281,9 +1336,11 @@ def parse_dialog(lines):
             return 'blank'
         if s[:col].strip() not in ('', '❯'):
             return 'other'
-        if len(s) > col and s[col] != ' ':
+        if checked and s[col:tcol].strip() not in ('', *marks):
+            return 'other'
+        if len(s) > tcol and s[tcol] != ' ':
             return 'opt'
-        if len(s) > col and s[:col + 1].strip() == '':
+        if len(s) > tcol and s[:tcol + 1].strip() == '':
             return 'cont'
         return 'other'
 
@@ -1314,7 +1371,7 @@ def parse_dialog(lines):
     text = [lines[i].strip() for i in range(0, first) if lines[i].strip()][-12:]
     joined = '\n'.join(text) + '\n' + '\n'.join(o['label'] for o in opts)
     theme = THEME_ONBOARDING in joined
-    if not numbered and not theme and not any(w in ' '.join(after) for w in HINT_WORDS):
+    if not numbered and not checked and not theme and not any(w in ' '.join(after) for w in HINT_WORDS):
         return None
     # 11-25：弹窗身份＝选项上方最近三行（选择题是页签行和题目）＋选项文字，不含光标位置。界面点选时带回来，
     # 后台只在屏幕上还是这个弹窗时才按键，免得点击落到已经翻到的下一题上
@@ -1717,6 +1774,7 @@ class Runner:
                       'mode': '', 'effort': '', 'dialog': None}
         self.queue, self.sending, self.dirty, self.last_an, self.emitted = [], False, False, 0, None
         self.sent = []  # 12-03：最近送进 CLI 的几条消息（去空白），认出被中断后 CLI 退回输入框的旧消息
+        self.sent_q = []  # 排队送进 CLI 的完整消息（供切对话/刷新后恢复气泡，不被截断）
         self.restart_when_idle = False
         self.prewarm = self.unattended = False
         # 一轮回复从提交（UserPromptSubmit 钩子）到结束（Stop 钩子）算忙碌：CLI 出正文时会把状态行藏起来，不能只看状态行
@@ -1890,8 +1948,9 @@ class Runner:
     def _reader(self):
         end = None
         while end is None:
+            rem = min(0.25, 0.05 - (time.monotonic() - self.last_an)) if self.dirty else 0.25
             try:
-                item = self.inbox.get(timeout=0.25)
+                item = self.inbox.get_nowait() if rem <= 0 else self.inbox.get(timeout=rem)
             except queue.Empty:
                 item = None
             n = 0
@@ -1917,7 +1976,7 @@ class Runner:
                     item = self.inbox.get_nowait()
                 except queue.Empty:
                     item = None
-            if end is None and self.dirty and time.time() - self.last_an > 0.12:
+            if end is None and self.dirty and time.monotonic() - self.last_an >= 0.05:
                 try:
                     self.analyze()
                 except Exception as e:
@@ -2008,7 +2067,7 @@ class Runner:
             return [norm_line(l) for l in safe_display(self.screen, crop)]
 
     def analyze(self, force=False):
-        self.dirty, self.last_an = False, time.time()
+        self.dirty, self.last_an = False, time.monotonic()
         lines = self.screen_lines()
         held = False  # 11-25：屏幕上有弹窗但暂时不报（hold_dialog），这期间也算在等人，不被当成空闲回收
         rules = [i for i, l in enumerate(lines) if RULE_RE.match(l.strip())]
@@ -2134,7 +2193,10 @@ class Runner:
     def _flush(self):
         self.sending = True
         text, images, now = self.queue.pop(0)
-        now = now and self.state.get('busy')
+        busy = bool(self.state.get('busy'))
+        now = now and busy
+        if busy and not now:
+            self.sent_q = (self.sent_q + [{'text': text, 'imgs': list(images)}])[-20:]
 
         def run():
             try:
@@ -2144,12 +2206,30 @@ class Runner:
                     self.write(paste_bytes(p))
                     time.sleep(0.6)
                 data = safe_input(text)
+                sent_key = ''
                 if data:
-                    self.write(paste_bytes(data))
-                    self.sent = (self.sent + [squash(data)])[-8:]
-                    time.sleep(0.3 + min(len(data), 40000) / 40000)
+                    # 文本以 @路径 结尾时（api_send 的 strip() 会去掉末尾空格），末尾补一个空格避免触发
+                    # Claude CLI 的 @ 文件补全弹窗，防止第一次回车被补全框吃掉或路径被错误替换
+                    paste_text = data + ' ' if re.search(r'(?:^|\s)@\S+$', data) and not data.startswith('/') else data
+                    self.write(paste_bytes(paste_text))
+                    sent_key = squash(data)
+                    self.sent = (self.sent + [sent_key])[-8:]
+                    time.sleep(0.3 + min(len(paste_text), 40000) / 40000)
                 self.write(b'\r')
                 time.sleep(0.4)
+                # 兜底：若刚粘贴的消息仍留在 CLI 输入框里（如被 @ 或 / 补全弹窗吃掉了一次回车），补按回车提交
+                if sent_key:
+                    for _ in range(2):
+                        left = squash(input_box_text(self.screen_lines()))
+                        still_in_box = bool(left) and (
+                            left == sent_key
+                            or (len(sent_key) >= 4 and left.startswith(sent_key[:20]))
+                            or (len(sent_key) >= 12 and len(left) >= 12 and sent_key.startswith(left[:20]))
+                        )
+                        if not still_in_box:
+                            break
+                        self.write(b'\r')
+                        time.sleep(0.4)
                 if now:  # 回复进行中要求立即发送：CLI 自带的 ctrl+x ctrl+s，不等下一步
                     time.sleep(0.4)
                     self.key('send-now')
@@ -2157,6 +2237,32 @@ class Runner:
                 self.sending = False
                 self.analyze(force=True)
         threading.Thread(target=run, daemon=True).start()
+
+    def queued_items(self):
+        """返回当前排队中的消息列表（CLI 屏幕上排队的 + 还在本地队列里的），用于切换对话或刷新后恢复“排队中”气泡。"""
+        out = []
+        screen_qs = queued_on_screen(self.screen_lines()) if self.have_screen else []
+        pool = list(self.sent_q)
+        used = []
+        for sq in screen_qs:
+            key = squash(sq.rstrip('…').rstrip('.'))
+            hit = None
+            for i, cand in enumerate(pool):
+                if i in used:
+                    continue
+                ck = squash(cand.get('text') or '')
+                if key and ck and (ck.startswith(key[:24]) or key.startswith(ck[:24])):
+                    hit = cand
+                    used.append(i)
+                    break
+            out.append({'text': hit['text'], 'imgs': list(hit.get('imgs') or [])} if hit else {'text': sq, 'imgs': []})
+        with self.qlock:
+            local = list(self.queue)
+        for text, images, _ in local:
+            out.append({'text': text, 'imgs': list(images)})
+        if not screen_qs and not local and not self.sending and not self.state.get('busy'):
+            self.sent_q.clear()
+        return out
 
     def clear_leftover(self):
         """12-03：回复还没出字就被中断（停止按钮、Esc）时，CLI 会把刚发的消息退回它的输入框；
@@ -3652,7 +3758,8 @@ def api_open(b):
             'mtime': os.path.getmtime(t.path) if t.path and os.path.exists(t.path) else 0,
             'exit': None if (r and r.state['alive']) else EXITS.get(sid),
             'interrupted': MARKS['interrupted'].get(sid),  # 第十三轮 E：上次回复被中断
-            'compacts': compacts_of(sid)}  # 修复线：落盘的压缩摘要
+            'compacts': compacts_of(sid),  # 修复线：落盘的压缩摘要
+            'queued': r.queued_items() if (r and r.state.get('alive')) else []}
 
 
 def api_page(b):
@@ -3779,6 +3886,7 @@ def api_unqueue(b):
         local = [q for q in r.queue]
         r.queue.clear()
     if local and len(local) >= len(want):
+        r.sent_q.clear()
         return {'ok': True}  # 还没送进 CLI，直接从本地队列拿掉
     r.key('up')
     got = ''
@@ -3801,7 +3909,10 @@ def api_unqueue(b):
         time.sleep(0.05)
         if not input_box_text(r.screen_lines()):
             break
-    return {'ok': not input_box_text(r.screen_lines())}
+    ok = not input_box_text(r.screen_lines())
+    if ok:
+        r.sent_q.clear()
+    return {'ok': ok}
 
 
 def api_control(b):
@@ -6309,9 +6420,14 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, f.read(), CTYPES.get(os.path.splitext(p)[1], 'application/octet-stream'))
 
     def _sse(self):
+        try:
+            self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
         self.send_response(200)
         self.send_header('Content-Type', 'text/event-stream')
         self.send_header('Cache-Control', 'no-store')
+        self.send_header('X-Accel-Buffering', 'no')
         self.end_headers()
         q = BUS.add()
         try:
@@ -6405,10 +6521,9 @@ class Handler(BaseHTTPRequestHandler):
 
 # ---------------------------------------------------------------- 主循环
 def poll_loop():
-    k = 0
+    last_upg = last_idle = time.time()
     while True:
-        time.sleep(0.4)
-        k += 1
+        time.sleep(0.15)
         now = time.time()
         RM.tick(now)  # 第十六轮 R：远程开着时刷新 BUS.last_seen（不因“30 分钟没有窗口连接”退出），防休眠、写回设备最近访问
         for sid, t in list(TRANSCRIPTS.items()):
@@ -6427,30 +6542,33 @@ def poll_loop():
                 except Exception:
                     pass
             r.sync_meta()  # 第十三轮 E：meta 有变化就写回 ptyd（预热、无人值守、空闲后重启等标记）
-        if k % 3 == 0:
+        if now - last_upg >= 1.2:
+            last_upg = now
             maybe_upgrade()
-        if k % 150 == 0 and not BUS.clients and now - BUS.last_seen > IDLE_EXIT:
-            if not PERMS and not any(r.active() for r in RUNNERS.values()) and not load_conf().get('schedules'):
-                # 第十三轮 E：CLI 在 ptyd 里，server 退出不会带走它们：先关掉空闲的 CLI，再让 ptyd 退出，最后自己退出
-                log('长时间无窗口连接，先关掉空闲的 CLI，再退出')
-                rs = [r for r in list(KEYS.values()) if r.state.get('alive')]
-                for r in rs:
-                    r.stop()
-                end = time.time() + 10
-                while time.time() < end and any(r.state.get('alive') for r in rs):
-                    time.sleep(0.2)
-                if any(r.state.get('alive') or r.active() for r in RUNNERS.values()) or PERMS:
-                    log('关闭途中又有事要做，不退出')
-                    continue
-                try:
-                    PTYD.request({'op': 'shutdown', 'close': True, 'why': 'idle'}, timeout=5)
-                except Exception:
-                    pass
-                try:
-                    open(os.path.join(RUN_DIR, 'stopped-%d' % PORT), 'w').close()  # 告诉启动器这是主动退出，别再拉起
-                except OSError:
-                    pass
-                os.kill(os.getpid(), signal.SIGTERM)
+        if now - last_idle >= 60:
+            last_idle = now
+            if not BUS.clients and now - BUS.last_seen > IDLE_EXIT:
+                if not PERMS and not any(r.active() for r in RUNNERS.values()) and not load_conf().get('schedules'):
+                    # 第十三轮 E：CLI 在 ptyd 里，server 退出不会带走它们：先关掉空闲的 CLI，再让 ptyd 退出，最后自己退出
+                    log('长时间无窗口连接，先关掉空闲的 CLI，再退出')
+                    rs = [r for r in list(KEYS.values()) if r.state.get('alive')]
+                    for r in rs:
+                        r.stop()
+                    end = time.time() + 10
+                    while time.time() < end and any(r.state.get('alive') for r in rs):
+                        time.sleep(0.2)
+                    if any(r.state.get('alive') or r.active() for r in RUNNERS.values()) or PERMS:
+                        log('关闭途中又有事要做，不退出')
+                        continue
+                    try:
+                        PTYD.request({'op': 'shutdown', 'close': True, 'why': 'idle'}, timeout=5)
+                    except Exception:
+                        pass
+                    try:
+                        open(os.path.join(RUN_DIR, 'stopped-%d' % PORT), 'w').close()  # 告诉启动器这是主动退出，别再拉起
+                    except OSError:
+                        pass
+                    os.kill(os.getpid(), signal.SIGTERM)
 
 
 UPG = {'ok': 0}

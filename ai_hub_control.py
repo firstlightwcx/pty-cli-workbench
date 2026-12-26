@@ -5,6 +5,7 @@ configuration stay in the AI-HUB host; remote PWA requests are blocked in remote
 """
 import json
 import os
+import shutil
 import subprocess
 import urllib.request
 
@@ -65,11 +66,50 @@ def api_status(_body):
     return status()
 
 
-def run_script(name, timeout):
+def script_env():
+    # 只借用登录环境的工具路径，不把 shell 里的其他凭据传给插件和安装脚本。
+    env = dict(os.environ)
+    login = NS.get('LOGIN_ENV') or {}
+    for key in ('PATH', 'HOME', 'NVM_DIR', 'PNPM_HOME'):
+        if login.get(key):
+            env[key] = login[key]
+    env['CWB_PORT'] = str(NS.get('PORT', 47821))
+    return env
+
+
+def preflight_start(env):
+    plugin_dir = env.get('AI_HUB_PLUGIN_DIR') or os.path.join(
+        os.path.dirname(os.path.abspath(NS['ROOT'])), 'dsh-mobile-plugin'
+    )
+    if not (os.path.isfile(os.path.join(plugin_dir, 'host.js')) and os.path.isfile(os.path.join(plugin_dir, 'package.json'))):
+        raise ValueError('找不到 AI-HUB 插件目录 dsh-mobile-plugin（默认应与工作台同级，或设置 AI_HUB_PLUGIN_DIR）')
+    parts = [p for p in (env.get('PATH') or '').split(os.pathsep) if p]
+    # 原生应用没有加载用户 shell 时，与 start.sh 使用相同的工具路径。
+    home = env.get('HOME') or os.path.expanduser('~')
+    nvm = env.get('NVM_DIR') or os.path.join(home, '.nvm')
+    try:
+        with open(os.path.join(nvm, 'alias', 'default'), encoding='utf-8') as f:
+            version = f.read().strip().removeprefix('v')
+        if version:
+            parts.append(os.path.join(nvm, 'versions', 'node', 'v' + version, 'bin'))
+    except OSError:
+        pass
+    pnpm_home = env.get('PNPM_HOME') or os.path.join(home, 'Library', 'pnpm')
+    for extra in (pnpm_home, '/opt/homebrew/bin', '/usr/local/bin'):
+        if extra not in parts:
+            parts.append(extra)
+    search_path = os.pathsep.join(parts)
+    if not shutil.which('node', path=search_path):
+        raise ValueError('未检测到 Node.js，请先安装 Node.js')
+    if not shutil.which('pnpm', path=search_path):
+        raise ValueError('未检测到 pnpm，请先安装 pnpm（如 brew install pnpm）')
+
+
+def run_script(name, timeout, env=None):
     path = os.path.join(NS['ROOT'], 'ai_hub', name)
     if not os.path.isfile(path):
         raise ValueError('找不到 AI-HUB 启动脚本：' + name)
-    env = dict(os.environ, CWB_PORT=str(NS.get('PORT', 47821)))
+    env = script_env() if env is None else env
     try:
         result = subprocess.run([path], cwd=NS['ROOT'], env=env, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -77,14 +117,18 @@ def run_script(name, timeout):
     if result.returncode != 0:
         # Do not expose arbitrary process output or credentials to the UI.
         log('AI-HUB', name, '退出码', result.returncode)
-        raise ValueError('AI-HUB 宿主操作失败，请查看 .run/ai-hub/host.log')
+        if os.path.isfile(os.path.join(NS['ROOT'], '.run', 'ai-hub', 'host.log')):
+            raise ValueError('AI-HUB 宿主操作失败，请查看 .run/ai-hub/host.log')
+        raise ValueError('AI-HUB 宿主操作失败，未生成 host.log，请检查依赖或查看 .run/server.log')
     return status()
 
 
 def api_start(_body):
     if status()['ready']:
         return status()
-    return run_script('start.sh', 120)
+    env = script_env()
+    preflight_start(env)
+    return run_script('start.sh', 120, env=env)
 
 
 def api_stop(_body):
